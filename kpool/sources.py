@@ -22,6 +22,12 @@ DEFAULT_SOURCES = {
         "url": "https://privatekeys.pw",
         "ranges": [["1", str(1 << 32)]],
     },
+    # literal-key continuation past 2^32 -- GPU workers exhausted seq-low
+    # and need somewhere honest to keep scanning (NOT pat-* index space)
+    "seq-high": {
+        "url": "internal:sequential-2^32-to-2^36",
+        "ranges": [[str(1 << 32), str(1 << 36)]],
+    },
     # unsolved small puzzles are sequential-scan territory too
     # (address-only => no kangaroo shortcut). Ranges added dynamically
     # from puzzles.py for n where pubkey is NOT exposed.

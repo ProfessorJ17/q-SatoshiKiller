@@ -74,7 +74,11 @@ class AdminAPI:
                 self.end_headers()
 
             def do_GET(self):
-                if not self._auth_ok():
+                # leaderboard is public stats (worker addresses + counts
+                # are already shown on the public dashboard); everything
+                # else requires auth
+                public = (urlparse(self.path).path == "/admin/leaderboard")
+                if not public and not self._auth_ok():
                     return self._json(401, {"error": "unauthorized"})
                 u = urlparse(self.path)
                 path, qs = u.path, parse_qs(u.query)
@@ -151,13 +155,19 @@ class AdminAPI:
             from firebase_admin import auth as fb_auth
             if not firebase_admin._apps:
                 from firebase_admin import credentials
-                cred_path = (os.environ.get("FIREBASE_SERVICE_ACCOUNT")
-                             or os.environ.get(
-                                 "GOOGLE_APPLICATION_CREDENTIALS"))
-                cred = (credentials.Certificate(cred_path)
-                        if cred_path and os.path.exists(cred_path)
-                        else credentials.ApplicationDefault())
-                firebase_admin.initialize_app(cred)
+                cred_path = os.environ.get("FIREBASE_SERVICE_ACCOUNT")
+                if cred_path and os.path.exists(cred_path):
+                    firebase_admin.initialize_app(
+                        credentials.Certificate(cred_path))
+                else:
+                    # verify_id_token only needs the project id (token
+                    # audience + Google's public certs) -- no service
+                    # account key required. NOTE: deliberately ignore
+                    # GOOGLE_APPLICATION_CREDENTIALS here -- on this
+                    # machine it points at a different GCP project.
+                    firebase_admin.initialize_app(options={
+                        "projectId": os.environ.get(
+                            "FIREBASE_PROJECT_ID", "mainframe-e3b13")})
             decoded = fb_auth.verify_id_token(id_token)
             email = (decoded.get("email") or "").lower()
             return email in self.admin_emails

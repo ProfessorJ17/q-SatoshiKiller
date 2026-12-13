@@ -108,7 +108,7 @@ const db = firebase.firestore();
 // Cosmetic gate only -- the admin API verifies the Firebase ID token
 // server-side against KPOOL_ADMIN_EMAILS. Keep this list in sync.
 const ADMIN_EMAILS = ['moddarkrevolt@gmail.com'];
-const ADMIN_API = 'http://127.0.0.1:8080';   // change if tunneling/remote
+const ADMIN_API = 'https://a1c9-74-167-41-222.ngrok-free.app';
 
 async function adminFetch(path, opts = {}) {
   const t = await auth.currentUser.getIdToken();
@@ -335,12 +335,25 @@ async function loadBoards(){
   const myAddrs = new Set(
     (await db.collection('users').doc(auth.currentUser.uid).get())
       .data()?.addresses || []);
-  const snap = await db.collection('workers').get();
   const rows = {kangaroo: [], scan: []};
-  snap.forEach(d => {
-    const w = d.data();
-    if (rows[w.pool]) rows[w.pool].push({addr: w.worker || d.id, ...w});
-  });
+  let usedApi = false;
+  try {
+    for (const pool of ['kangaroo','scan']) {
+      const d = await adminFetch('/admin/leaderboard?pool=' + pool);
+      if (Array.isArray(d.workers)) {
+        usedApi = true;
+        for (const w of d.workers)
+          rows[pool].push({addr: w.worker, units: w.units, hits: w.hits});
+      }
+    }
+  } catch (e) {}
+  if (!usedApi) {
+    const snap = await db.collection('workers').get();
+    snap.forEach(d => {
+      const w = d.data();
+      if (rows[w.pool]) rows[w.pool].push({addr: w.worker || d.id, ...w});
+    });
+  }
   for (const pool of ['kangaroo','scan']) {
     const rs = rows[pool];
     const tot = rs.reduce((s,r)=>s+(r.units||0),0) || 1;

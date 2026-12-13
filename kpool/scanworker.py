@@ -94,6 +94,13 @@ class ScanClient:
                 await self._send({"op": "sources"})
                 s = await self._recv_op("sources", "error")
                 items = s.get("items", [])
+                if not self.pattern_spec:
+                    # literal-key workers (seq/GPU) must not consume pat-*
+                    # index spaces -- those indices only mean something to
+                    # the matching generator; scanning them as literal keys
+                    # would falsely mark pattern coverage as done
+                    items = [i for i in items
+                             if not i["name"].startswith("pat-")]
                 if not items:
                     print("[worker] no sources"); return
                 self.source = min(items, key=lambda i: i["pct"])["name"]
