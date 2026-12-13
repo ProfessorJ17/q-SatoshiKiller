@@ -217,8 +217,9 @@ class SqliteLedger:
 
     # -- kangaroo-pool compat (v1 names) ------------------------------------------
 
-    def record_solution(self, puzzle: int, privkey_hex: str, work_id: int):
-        hid = self.record_hit("kangaroo", f"puzzle#{puzzle}", privkey_hex,
+    def record_solution(self, puzzle: int, privkey_hex: str, work_id: int,
+                        pool: str = "kangaroo"):
+        hid = self.record_hit(pool, f"puzzle#{puzzle}", privkey_hex,
                               "", 0, f"work_id={work_id}")
         # v1 API returned rowid; hits table is the same idea
         return hid

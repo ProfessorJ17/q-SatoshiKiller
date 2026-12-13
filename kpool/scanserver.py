@@ -89,9 +89,10 @@ class ScanWorker:
 class ScanPoolServer:
     def __init__(self, ledger, sources: SourceRegistry,
                  unit_keys: int = 1 << 20, balance_fn=None,
-                 on_hit=None):
+                 on_hit=None, pool_name: str = "scan"):
         self.ledger = ledger
         self.sources = sources
+        self.pool_name = pool_name
         self.unit_keys = unit_keys
         self.balance_fn = balance_fn or self._default_balance
         self.on_hit = on_hit or (lambda *a: None)
@@ -153,7 +154,7 @@ class ScanPoolServer:
                 await w.send({"op": "error", "why": "empty worker"})
                 return
             w.name = name
-            self.ledger.register_worker("scan", name)
+            self.ledger.register_worker(self.pool_name, name)
             await w.send({"op": "hello_ok", "worker": name})
         elif w.name is None:
             await w.send({"op": "error", "why": "auth first"})
@@ -166,7 +167,7 @@ class ScanPoolServer:
         elif op == "hit":
             await self._hit(w, msg)
         elif op == "stats":
-            row = next((r for r in self.ledger.leaderboard("scan", 1000)
+            row = next((r for r in self.ledger.leaderboard(self.pool_name, 1000)
                         if r["worker"] == w.name), None)
             await w.send({"op": "stats", **(row or {"worker": w.name,
                                                    "units": 0, "share": 0})})
@@ -216,7 +217,7 @@ class ScanPoolServer:
             await w.send({"op": "error", "why": "bad range"})
             return
         units = end - start
-        self.ledger.credit("scan", w.name, units)
+        self.ledger.credit(self.pool_name, w.name, units)
         # Which source does this unit belong to? Pattern sources all use
         # overlapping [0, N) index spaces, so containment alone is
         # ambiguous -- trust the explicit source, then the worker's last
@@ -278,7 +279,7 @@ class ScanPoolServer:
                           "why": "no unspent balance"})
             return
         hid = self.ledger.record_hit(
-            "scan", f"key:{priv_hex[:16]}...", priv_hex,
+            self.pool_name, f"key:{priv_hex[:16]}...", priv_hex,
             best_addr, best_bal, source=w.name)
         self.on_hit(priv_hex, best_addr, best_bal, hid)
         # notify all connected workers that a hit occurred (no key!)

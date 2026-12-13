@@ -20,7 +20,7 @@ from . import jlp
 
 class Connection:
     __slots__ = ("reader", "writer", "worker", "authed", "version",
-                 "current_work_id", "last_activity", "peer")
+                 "current_work_id", "last_activity", "peer", "puzzle_n")
 
     def __init__(self, reader, writer):
         self.reader = reader
@@ -31,6 +31,7 @@ class Connection:
         self.current_work_id = None
         self.last_activity = time.time()
         self.peer = writer.get_extra_info("peername")
+        self.puzzle_n = None   # chosen on first WORK_REQ (sticky)
 
     async def send(self, mtype: int, payload: bytes = b""):
         flags = min(self.version or jlp.PROTOCOL_VERSION, jlp.PROTOCOL_VERSION)
@@ -41,7 +42,17 @@ class Connection:
 class PoolServer:
     def __init__(self, puzzle: dict, assigner, dpstore, ledger,
                  dp_bits: int = 24, maintenance: bool = False,
-                 stats_interval: float = 30.0):
+                 stats_interval: float = 30.0,
+                 pools: dict | None = None, default_puzzle: int | None = None):
+        # pools: {puzzle_n: {"puzzle","assigner","dpstore"}} for multi-puzzle
+        # serving; workers pick a puzzle via the WORK_REQ payload (ASCII
+        # puzzle number, empty = default). Single-puzzle callers pass just
+        # (puzzle, assigner, dpstore) as before.
+        if pools is None:
+            pools = {puzzle["n"]: {"puzzle": puzzle, "assigner": assigner,
+                                   "dpstore": dpstore}}
+        self._pools = pools
+        self.default_puzzle = default_puzzle or puzzle["n"]
         self.puzzle = puzzle
         self.assigner = assigner
         self.dpstore = dpstore
@@ -124,7 +135,7 @@ class PoolServer:
             await self._infraction(conn, ip, "pre-auth frame")
             return
         if mtype == jlp.WORK_REQ:
-            await self._work_req(conn)
+            await self._work_req(conn, payload)
         elif mtype == jlp.DP_BATCH_V2:
             await self._dp_batch(conn, payload, v3=False)
         elif mtype == jlp.DP_BATCH_V3:
@@ -192,9 +203,26 @@ class PoolServer:
 
     # -- WORK -----------------------------------------------------------------------
 
-    async def _work_req(self, conn: Connection):
+    def _pool_for(self, conn: Connection):
+        n = conn.puzzle_n or self.default_puzzle
+        return n, self._pools[n]
+
+    async def _work_req(self, conn: Connection, payload: bytes = b""):
+        # Optional puzzle selector: ASCII puzzle number in the WORK_REQ
+        # payload (empty payload = default/first-choice puzzle). The
+        # choice is sticky per connection -- reconnect to switch.
+        if conn.puzzle_n is None:
+            sel = None
+            try:
+                txt = payload.decode("ascii", "ignore").strip()
+                if txt:
+                    sel = int(txt)
+            except Exception:
+                sel = None
+            conn.puzzle_n = sel if sel in self._pools else self.default_puzzle
+        n, pool = self._pool_for(conn)
         try:
-            a = self.assigner.assign(conn.worker)
+            a = pool["assigner"].assign(conn.worker)
         except Exception as e:
             await self._send_error(conn, 0x01)
             print(f"[work] assign failed: {e!r}")
@@ -202,13 +230,13 @@ class PoolServer:
         conn.current_work_id = a["work_id"]
         rec = a.pop("_record")
         payload = jlp.pack_work_assignment(
-            a["pubkey"], a["range_start"], a["range_end"], a["dp_bits"],
-            a["work_id"], a["kangaroo_type"], a["start_offset_a"],
-            a["start_offset_b"])
+            pool["puzzle"]["pubkey"], a["range_start"], a["range_end"],
+            a["dp_bits"], a["work_id"], a["kangaroo_type"],
+            a["start_offset_a"], a["start_offset_b"])
         # stash provenance on the record for collision recovery
-        rec["pubkey"] = self.puzzle["pubkey"]
+        rec["pubkey"] = pool["puzzle"]["pubkey"]
         await conn.send(jlp.WORK_ASN, payload)
-        print(f"[work] {conn.worker} -> work_id={a['work_id']} "
+        print(f"[work] {conn.worker} -> puzzle#{n} work_id={a['work_id']} "
               f"type={'TAME' if a['kangaroo_type']==1 else 'WILD'} "
               f"chunk={rec['chunk_index']} win=[{a['start_offset_a']},{a['start_offset_b']})")
 
@@ -221,19 +249,24 @@ class PoolServer:
             await self._infraction(conn, conn.peer[0] if conn.peer else "?",
                                    "malformed dp batch")
             return
-        accepted, solution = self.dpstore.ingest(
+        _, pool = self._pool_for(conn)
+        accepted, solution = pool["dpstore"].ingest(
             conn.worker, dps, conn.current_work_id)
-        # credit ledger in bulk
+        # credit ledger in bulk, under this puzzle's pool name so reward
+        # shares stay per-puzzle
         if accepted:
-            self.ledger.credit("kangaroo", conn.worker, accepted)
+            self.ledger.credit(f"kangaroo-{conn.puzzle_n or self.default_puzzle}",
+                               conn.worker, accepted)
         await conn.send(jlp.DP_ACK, jlp.pack_dp_ack(accepted))
         if solution is not None:
             await self._announce_solution(conn, solution)
 
     async def _announce_solution(self, conn: Connection, privkey_int: int):
         priv_hex = f"{privkey_int:064x}"
+        n = conn.puzzle_n or self.default_puzzle
         sol_id = self.ledger.record_solution(
-            self.puzzle["n"], priv_hex, conn.current_work_id or 0)
+            n, priv_hex, conn.current_work_id or 0,
+            pool=f"kangaroo-{n}")
         print(f"\n*** SOLUTION puzzle #{self.puzzle['n']}: {priv_hex} "
               f"(ledger id {sol_id}) ***\n")
         payload = jlp.pack_solution(priv_hex, conn.current_work_id or 0)
@@ -247,7 +280,8 @@ class PoolServer:
 
     async def _send_stats(self, conn: Connection):
         uptime = int(time.time() - self.started)
-        s = self.dpstore.stats(conn.worker or "", uptime)
+        _, pool = self._pool_for(conn)
+        s = pool["dpstore"].stats(conn.worker or "", uptime)
         await conn.send(jlp.STATS_RSP, jlp.pack_pool_stats(
             s["total_dps"], s["total_workers"], s["active_workers"],
             s["dps_per_second"], s["your_share"], s["your_dps"],

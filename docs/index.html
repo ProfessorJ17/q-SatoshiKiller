@@ -63,25 +63,25 @@ cd q-SatoshiKiller
 pip install -r requirements.txt
 
 # CPU worker (~20k keys/s per process):
-python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
+python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt
 
 # GPU worker (OpenCL; ~9M keys/s on GTX 1050 Ti):
-python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
+python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt --gpu
 
 # Seedscan workers (low-entropy keys -- brainwallets, broken PRNGs,
 # patterned keys; CPU only, same pool &amp; rewards):
-python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
+python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
     --pattern mt32 --workers 6        # 32-bit-seed MT19937 (Milk Sad class)
-python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
+python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
     --pattern srand --workers 6       # srand(time) wallets, 2009-2016
-python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
+python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
     --pattern hex --workers 6         # patterned/constant keys
-python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
+python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
     --worker <b>YOUR_BTC_ADDRESS</b> --pattern pass \
     --wordlist rockyou.txt --source pat-pass-rockyou --workers 6</pre>
   <p class="muted">Get <code>watchlist.txt</code> from the repo admin or
@@ -90,6 +90,19 @@ python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
   instead: <code>python tools/build_bloom.py addrs.txt -o bloom.bin</code>
   then pass <code>--bloom bloom.bin</code> instead of <code>--watchlist</code>.
   NVIDIA/AMD OpenCL drivers required for <code>--gpu</code>.</p>
+</div>
+
+<div class="card">
+  <h2>Pool 3 — puzzle sweep (address-only puzzles)</h2>
+  <p>Sequential brute-force over puzzles <b>without</b> a published pubkey
+  (kangaroo is impossible there). 155 sources <code>pz-&lt;n&gt;</code>,
+  each covering the full key range <code>[2^(n-1), 2^n)</code>. Pick a
+  puzzle with <code>--source pz-71</code> etc., or omit it to auto-join
+  the least-covered one:</p>
+  <pre>python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b>     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt     --gpu --source pz-135     # or --source pz-71, pz-120, ...</pre>
+  <p class="muted">Honest math: high puzzles have ~2^n-key ranges — this is
+  a lottery-ticket sweep, not a feasible solve. Pool 1 (kangaroo) is the
+  only pool with a real algorithmic shortcut.</p>
 </div>
 
 <h2>3 · Dashboard &amp; leaderboard</h2>

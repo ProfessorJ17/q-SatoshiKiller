@@ -17,21 +17,24 @@ from .scanserver import ScanPoolServer
 
 
 async def amain(args):
-    puzzle = puzzles.get_puzzle(args.puzzle)
-    pubkey = bytes.fromhex(puzzle["pubkey"]) if isinstance(
-        puzzle["pubkey"], str) else puzzle["pubkey"]
-    assert is_valid_pubkey33(pubkey), "bad pubkey in registry"
-
     ledger = make_ledger(args.ledger)
-    assigner = Assigner(puzzle, chunk_bits=args.chunk_bits,
-                        window_bits=args.window_bits, dp_bits=args.dp_bits)
+    on_solution = lambda k: print(f"[solution] privkey = {k:064x}")
 
-    def on_solution(k):
-        print(f"[solution] privkey = {k:064x}")
-
-    dpstore = DPStore(assigner, pubkey, on_solution=on_solution)
-    server = PoolServer(puzzle, assigner, dpstore, ledger,
-                        dp_bits=args.dp_bits, maintenance=args.maintenance)
+    # -- kangaroo pools: one assigner+dpstore per pubkey-exposed puzzle ----
+    pools = {}
+    for n in puzzles.PUZZLES:
+        p = puzzles.get_puzzle(n)
+        pk = (bytes.fromhex(p["pubkey"]) if isinstance(p["pubkey"], str)
+              else p["pubkey"])
+        assert is_valid_pubkey33(pk), f"bad pubkey in registry #{n}"
+        asg = Assigner(p, chunk_bits=args.chunk_bits,
+                       window_bits=args.window_bits, dp_bits=args.dp_bits)
+        pools[n] = {"puzzle": p, "assigner": asg,
+                    "dpstore": DPStore(asg, pk, on_solution=on_solution)}
+    puzzle = pools[args.puzzle]["puzzle"]
+    pubkey = pools[args.puzzle]["puzzle"]["pubkey"]
+    assigner = pools[args.puzzle]["assigner"]
+    dpstore = pools[args.puzzle]["dpstore"]
 
     # -- balance monitor: puzzle addresses + (later) found-key addresses ----
     monitor = BalanceMonitor(interval=args.monitor_interval)
@@ -62,23 +65,46 @@ async def amain(args):
             monitor.add(f"puzzle:{p['address'][:10]}", p["address"])
     monitor.start()
 
+    # -- kangaroo pool server (all pubkey puzzles hosted; worker picks
+    #    via WORK_REQ payload, empty = --puzzle default) -------------------
+    server = PoolServer(puzzle, assigner, dpstore, ledger,
+                        dp_bits=args.dp_bits, maintenance=args.maintenance,
+                        pools=pools, default_puzzle=args.puzzle)
+
+    def _on_scan_hit(priv_hex, addr, sats, hid):
+        print(f"[scanpool] HIT {addr} {sats} sats (found_key #{hid})")
+        monitor.add(f"found:{hid}", addr)  # watch for new deposits
+
     # -- scan pool --------------------------------------------------------------
     scan_server = None
+    scan_sources = None
     if args.scan_port:
-        sources = SourceRegistry(args.sources_file)
-        def _on_scan_hit(priv_hex, addr, sats, hid):
-            print(f"[scanpool] HIT {addr} {sats} sats (found_key #{hid})")
-            monitor.add(f"found:{hid}", addr)  # watch for new deposits
-        scan_server = ScanPoolServer(ledger, sources,
+        scan_sources = SourceRegistry(args.sources_file)
+        scan_server = ScanPoolServer(ledger, scan_sources,
                                      unit_keys=args.scan_unit,
                                      on_hit=_on_scan_hit)
 
+    # -- puzzle-sweep pool (address-only puzzles, literal ranges) --------------
+    puzzle_server = None
+    puzzle_sources = None
+    if args.puzzle_scan_port:
+        puzzle_sources = SourceRegistry(args.sources_file)
+        for n, spec in puzzles.puzzle_scan_sources().items():
+            puzzle_sources.add_source(n, spec["url"], spec["ranges"])
+        # pool 3 ONLY serves pz-* sources -- keep pool 2's sources out
+        puzzle_sources.sources = {
+            k: v for k, v in puzzle_sources.sources.items()
+            if k.startswith("pz-")}
+        puzzle_server = ScanPoolServer(ledger, puzzle_sources,
+                                       unit_keys=args.scan_unit,
+                                       on_hit=_on_scan_hit,
+                                       pool_name="puzzle")
+
     await server.start(args.host, args.port,
                        tls_cert=args.tls_cert, tls_key=args.tls_key)
-    print(f"[kpool] puzzle #{args.puzzle} "
-          f"{puzzle['address']} on {args.host}:{args.port} "
+    print(f"[kpool] kangaroo pools #{','.join(map(str, pools))} "
+          f"(default #{args.puzzle}) on {args.host}:{args.port} "
           f"(TLS={'on' if args.tls_cert else 'off'})")
-    print(f"[kpool] pubkey {pubkey.hex()}")
     print(f"[kpool] ledger={args.ledger or os.environ.get('KPOOL_LEDGER','sqlite')}")
 
     admin = AdminAPI(dpstore, ledger, host=args.admin_host,
@@ -91,7 +117,12 @@ async def amain(args):
         ssrv = await scan_server.start(args.host, args.scan_port)
         servers.append(ssrv)
         print(f"[kpool] scan pool on {args.host}:{args.scan_port} "
-              f"(sources: {', '.join(sources.names())})")
+              f"(sources: {', '.join(scan_sources.names())})")
+    if puzzle_server is not None:
+        psrv = await puzzle_server.start(args.host, args.puzzle_scan_port)
+        servers.append(psrv)
+        print(f"[kpool] puzzle-sweep pool on {args.host}:{args.puzzle_scan_port} "
+              f"({len(puzzle_sources.names())} pz-* sources)")
         # watch found-key addresses for NEW deposits after hits
         def watch_found():
             for fid, pool, ts, addr, amt, src, rev in ledger.found_keys():
@@ -125,6 +156,8 @@ def main():
                     help="0 disables admin API")
     ap.add_argument("--scan-port", type=int, default=0,
                     help="enable scan pool on this port (0=off)")
+    ap.add_argument("--puzzle-scan-port", type=int, default=0,
+                    help="enable address-only puzzle sweep pool (0=off)")
     ap.add_argument("--scan-unit", type=int, default=1 << 20,
                     help="keys per scan assignment unit")
     ap.add_argument("--sources-file", default=None,

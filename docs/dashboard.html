@@ -67,18 +67,9 @@
     <p class="muted">Kangaroo pool: use this address as collider's --worker.
     Scan pool: same address as the worker id in scanworker.</p>
   </div>
-  <div class="card">
-    <h3>Kangaroo pool — puzzles #140–#160</h3>
-    <table><thead><tr><th>#</th><th>address</th><th>DPs</th><th>hits</th><th>share</th></tr></thead>
-    <tbody id="boardK"></tbody></table>
-  </div>
-  <div class="card">
-    <h3>Scan pool — weak-key sources</h3>
-    <table><thead><tr><th>#</th><th>worker</th><th>keys scanned</th><th>hits</th><th>share</th></tr></thead>
-    <tbody id="boardS"></tbody></table>
-    <p class="muted">On each hit, only workers active since the previous
-    hit share the cut — the server snapshots eligible shares per hit.</p>
-  </div>
+  <div id="poolBoards"></div>
+  <p class="muted">On each hit, only workers active since the previous
+  hit share the cut — the server snapshots eligible shares per hit.</p>
   <div class="card" id="adminCard" style="display:none">
     <h3>Admin</h3>
     <div id="adminFound"></div>
@@ -116,7 +107,7 @@ const db = firebase.firestore();
 // Cosmetic gate only -- the admin API verifies the Firebase ID token
 // server-side against KPOOL_ADMIN_EMAILS. Keep this list in sync.
 const ADMIN_EMAILS = ['moddarkrevolt@gmail.com'];
-const ADMIN_API = 'https://a1c9-74-167-41-222.ngrok-free.app';
+const ADMIN_API = 'https://f763-74-167-41-222.ngrok-free.app';
 
 async function adminFetch(path, opts = {}) {
   const t = await auth.currentUser.getIdToken();
@@ -351,44 +342,54 @@ async function removeAddress(addr){
   loadAddresses(user);
 }
 
+const POOLS = [
+  ['kangaroo-140', 'Kangaroo pool — puzzle #140'],
+  ['kangaroo-145', 'Kangaroo pool — puzzle #145'],
+  ['kangaroo-150', 'Kangaroo pool — puzzle #150'],
+  ['kangaroo-155', 'Kangaroo pool — puzzle #155'],
+  ['kangaroo-160', 'Kangaroo pool — puzzle #160'],
+  ['kangaroo',     'Kangaroo pool — legacy'],
+  ['scan',         'Scan pool — weak-key sources'],
+  ['puzzle',       'Puzzle sweep — address-only puzzles'],
+];
+
 async function loadBoards(){
   const myAddrs = new Set(
     (await db.collection('users').doc(auth.currentUser.uid).get())
       .data()?.addresses || []);
-  const rows = {kangaroo: [], scan: []};
-  let usedApi = false;
-  try {
-    // primary: admin API leaderboard (works with sqlite ledger)
-    for (const pool of ['kangaroo','scan']) {
+  const host = document.getElementById('poolBoards');
+  let html = '';
+  for (const [pool, label] of POOLS) {
+    let rs = [];
+    try {
       const d = await adminFetch('/admin/leaderboard?pool=' + pool);
-      if (Array.isArray(d.workers)) {
-        usedApi = true;
-        for (const w of d.workers)
-          rows[pool].push({addr: w.worker, units: w.units, hits: w.hits});
-      }
+      if (Array.isArray(d.workers))
+        rs = d.workers.map(w => ({addr: w.worker, units: w.units, hits: w.hits}));
+    } catch (e) {}
+    if (!rs.length) {
+      try {
+        const snap = await db.collection('workers')
+          .where('pool', '==', pool).get();
+        snap.forEach(d => { const w = d.data();
+          rs.push({addr: w.worker || d.id, ...w}); });
+      } catch (e) {}
     }
-  } catch (e) { /* fall through to firestore */ }
-  if (!usedApi) {
-    const snap = await db.collection('workers').get();
-    snap.forEach(d => {
-      const w = d.data();
-      if (rows[w.pool]) rows[w.pool].push({addr: w.worker || d.id, ...w});
-    });
-  }
-  for (const pool of ['kangaroo','scan']) {
-    const rs = rows[pool];
     const tot = rs.reduce((s,r)=>s+(r.units||0),0) || 1;
-    const label = pool === 'kangaroo' ? 'DPs' : 'keys scanned';
-    const html = rs.map((r,i)=>{
+    const col = pool.startsWith('kangaroo') ? 'DPs' : 'keys scanned';
+    const rows = rs.map((r,i)=>{
       const mine = myAddrs.has(r.addr) ? ' <b>(you)</b>' : '';
       return `<tr><td>${i+1}</td><td>${r.addr}${mine}</td>` +
              `<td>${(r.units||0).toLocaleString()}</td>` +
              `<td>${r.hits||0}</td>` +
              `<td>${((r.units||0)/tot*100).toFixed(3)}%</td></tr>`;
     }).join('');
-    document.getElementById(pool === 'kangaroo' ? 'boardK' : 'boardS')
-      .innerHTML = html || '<tr><td colspan="5" class="muted">no workers yet</td></tr>';
+    html += `<div class="card"><h3>${label}</h3>` +
+      `<table><thead><tr><th>#</th><th>worker</th><th>${col}</th>` +
+      `<th>hits</th><th>share</th></tr></thead><tbody>${rows ||
+      '<tr><td colspan="5" class="muted">no workers yet</td></tr>'}` +
+      `</tbody></table></div>`;
   }
+  host.innerHTML = html;
 }
 </script>
 </body>

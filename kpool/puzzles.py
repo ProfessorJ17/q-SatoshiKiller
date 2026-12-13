@@ -47,3 +47,27 @@ def get_puzzle(n: int):
     return {"n": n, "address": p["address"],
             "pubkey": bytes.fromhex(p["pubkey"]),
             "hash160": p.get("hash160"), "range_start": lo, "range_end": hi}
+
+
+def address_only_puzzles() -> dict:
+    """All registered puzzle addresses that have NO pubkey in PUZZLES --
+    these can only be attacked by sequential key scanning (Pool 3),
+    never by kangaroo. Returns {n: address}."""
+    import json, os
+    path = os.path.join(os.path.dirname(__file__),
+                        "puzzle_addresses.json")
+    all_addr = json.load(open(path))
+    return {int(n): a for n, a in all_addr.items() if int(n) not in PUZZLES}
+
+
+def puzzle_scan_sources() -> dict:
+    """Source-registry entries for Pool 3: one literal range per
+    address-only puzzle, named pz-<n>, covering [2^(n-1), 2^n)."""
+    out = {}
+    for n, addr in sorted(address_only_puzzles().items()):
+        lo, hi = range_for(n)
+        out[f"pz-{n}"] = {
+            "url": f"internal:puzzle#{n}-address-only {addr}",
+            "ranges": [[str(lo), str(hi)]],
+        }
+    return out
