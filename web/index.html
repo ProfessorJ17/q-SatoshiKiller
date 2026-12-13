@@ -115,6 +115,7 @@ async function adminFetch(path, opts = {}) {
   const r = await fetch(ADMIN_API + path, {
     ...opts,
     headers: { 'Authorization': 'Bearer ' + t,
+               'ngrok-skip-browser-warning': '1',
                'Content-Type': 'application/json' }
   });
   return r.json();
