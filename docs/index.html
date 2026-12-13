@@ -68,9 +68,27 @@ python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
 
 # GPU worker (OpenCL; ~9M keys/s on GTX 1050 Ti):
 python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
-    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt --gpu</pre>
+    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt --gpu
+
+# Seedscan workers (low-entropy keys -- brainwallets, broken PRNGs,
+# patterned keys; CPU only, same pool &amp; rewards):
+python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
+    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
+    --pattern mt32 --workers 6        # 32-bit-seed MT19937 (Milk Sad class)
+python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
+    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
+    --pattern srand --workers 6       # srand(time) wallets, 2009-2016
+python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
+    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
+    --pattern hex --workers 6         # patterned/constant keys
+python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
+    --worker <b>YOUR_BTC_ADDRESS</b> --pattern pass \
+    --wordlist rockyou.txt --source pat-pass-rockyou --workers 6</pre>
   <p class="muted">Get <code>watchlist.txt</code> from the repo admin or
   build it: <code>python tools/build_watchlist.py -o watchlist.txt</code>.
+  For very large watchlists (millions of addresses) build a Bloom filter
+  instead: <code>python tools/build_bloom.py addrs.txt -o bloom.bin</code>
+  then pass <code>--bloom bloom.bin</code> instead of <code>--watchlist</code>.
   NVIDIA/AMD OpenCL drivers required for <code>--gpu</code>.</p>
 </div>
 

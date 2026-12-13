@@ -137,7 +137,7 @@ def _e2e_client(port):
     assert a["op"] == "assignment"
     start, end = int(a["start"]), int(a["end"])
     assert start == 0 and end == 1000
-    send({"op": "unit_done", "start": start, "end": end})
+    send({"op": "unit_done", "source": "t", "start": start, "end": end})
     assert recv()["op"] == "credited"
     # coverage now shows progress
     send({"op": "sources"})

@@ -72,13 +72,14 @@ def p2pkh_addresses(privkey_int: int):
 # ---- server -----------------------------------------------------------------
 
 class ScanWorker:
-    __slots__ = ("reader", "writer", "name", "last")
+    __slots__ = ("reader", "writer", "name", "last", "last_source")
 
     def __init__(self, reader, writer):
         self.reader = reader
         self.writer = writer
         self.name = None
         self.last = time.time()
+        self.last_source = None
 
     async def send(self, obj: dict):
         self.writer.write((json.dumps(obj) + "\n").encode())
@@ -199,6 +200,7 @@ class ScanPoolServer:
             await w.send({"op": "exhausted", "source": source})
             return
         start, end = gap
+        w.last_source = source
         await w.send({"op": "assignment", "source": source,
                       "start": str(start), "end": str(end),
                       "keys": end - start})
@@ -215,14 +217,27 @@ class ScanPoolServer:
             return
         units = end - start
         self.ledger.credit("scan", w.name, units)
-        # find which source this belongs to and mark scanned
-        for name in self.sources.names():
+        # Which source does this unit belong to? Pattern sources all use
+        # overlapping [0, N) index spaces, so containment alone is
+        # ambiguous -- trust the explicit source, then the worker's last
+        # assignment, and only then fall back to range containment.
+        src = msg.get("source") or w.last_source
+        marked = False
+        if src in self.sources.sources:
             if any(a <= start and end <= b
-                   for a, b in self.sources.sources[name]["ranges"]):
-                self.ledger.mark_scanned(name, start, end, w.name)
-                self._scanned.setdefault(name, []).append((start, end))
-                self._scanned[name].sort()
-                break
+                   for a, b in self.sources.sources[src]["ranges"]):
+                self.ledger.mark_scanned(src, start, end, w.name)
+                self._scanned.setdefault(src, []).append((start, end))
+                self._scanned[src].sort()
+                marked = True
+        if not marked:
+            for name in self.sources.names():
+                if any(a <= start and end <= b
+                       for a, b in self.sources.sources[name]["ranges"]):
+                    self.ledger.mark_scanned(name, start, end, w.name)
+                    self._scanned.setdefault(name, []).append((start, end))
+                    self._scanned[name].sort()
+                    break
         await w.send({"op": "credited", "units": units})
 
     # -- hits -----------------------------------------------------------------------

@@ -122,3 +122,32 @@ supports native TLS via `--tls-cert/--tls-key`.
   kernel is the production path.
 - Watchlist acquisition is the real bottleneck for scan recall — the
   pool can't check balances for every derived address.
+
+## Seedscan sources (low-entropy keys)
+
+Pattern sources turn the scan protocol's integer ranges into GENERATOR
+INDICES: index i maps to one candidate privkey via `kpool/patterns.py`.
+Server stores/credits/validates identically -- no-double-scan preserved.
+
+Built-in sources (auto-registered): `pat-mt32` (32-bit-seed MT19937,
+Milk Sad class, 4.3G space), `pat-srand` (srand(time) LCG wallets,
+2009-2016 x 2 PRNGs x 2 extractions), `pat-hex` (~65k patterned keys).
+
+Custom passphrase source (space = lines x ~46 mutations):
+
+    # sources.json
+    {"sources": {"pat-pass-rockyou": {"url": "internal",
+        "ranges": [["0", "<words x 46>"]]}}}
+
+    python -m kpool.scanworker --pool HOST:PORT --worker ADDR \
+        --pattern pass --wordlist rockyou.txt --source pat-pass-rockyou \
+        --workers 6 --watchlist watchlist.txt
+
+Huge watchlists: `python tools/build_bloom.py addrs.txt -o bloom.bin`
+(~32 bits/item, ~1e-7 FP) then `--bloom bloom.bin` instead of
+`--watchlist`. Bloom works on CPU paths (sequential + pattern); the GPU
+kernel still needs the exact `--watchlist` file.
+
+Rich-address analysis: `python tools/analyze_rich_bands.py [bands]`
+tests whether funded addresses cluster in hash-space percent bands
+(result: uniform -- no exploitable pattern).

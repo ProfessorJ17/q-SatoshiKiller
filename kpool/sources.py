@@ -28,6 +28,32 @@ DEFAULT_SOURCES = {
 }
 
 
+def _pattern_defaults() -> dict:
+    """Built-in low-entropy ('seedscan') sources.
+
+    Ranges are GENERATOR INDEX spaces, not literal privkeys: worker index i
+    maps to one candidate key via kpool.patterns. Sizes are computed from
+    the generators themselves so they can't drift. Passphrase sources are
+    NOT built in -- the space depends on the wordlist; register e.g.
+    "pat-pass-rockyou" in sources.json with range [0, words x mutations).
+    """
+    from .patterns import HexPatGen, Mt32Gen, SrandGen
+    return {
+        "pat-mt32": {
+            "url": "internal:mt19937-32bit-seed",
+            "ranges": [["0", str(Mt32Gen().space())]],
+        },
+        "pat-srand": {
+            "url": "internal:srand-time-2009-2016",
+            "ranges": [["0", str(SrandGen().space())]],
+        },
+        "pat-hex": {
+            "url": "internal:hex-patterns",
+            "ranges": [["0", str(HexPatGen().space())]],
+        },
+    }
+
+
 class SourceRegistry:
     def __init__(self, path: str | None = None):
         self.sources = {}
@@ -35,7 +61,8 @@ class SourceRegistry:
         if path and os.path.exists(path):
             with open(path) as f:
                 data = json.load(f).get("sources", {})
-        for name, spec in {**DEFAULT_SOURCES, **data}.items():
+        merged = {**DEFAULT_SOURCES, **_pattern_defaults(), **data}
+        for name, spec in merged.items():
             self.add_source(name, spec.get("url", ""), spec.get("ranges", []))
 
     def add_source(self, name: str, url: str, ranges: list):
