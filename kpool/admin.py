@@ -164,9 +164,11 @@ class AdminAPI:
                 else:
                     # verify_id_token only needs the project id (token
                     # audience + Google's public certs) -- no service
-                    # account key required. NOTE: deliberately ignore
-                    # GOOGLE_APPLICATION_CREDENTIALS here -- on this
-                    # machine it points at a different GCP project.
+                    # account key required. A stray
+                    # GOOGLE_APPLICATION_CREDENTIALS pointing at a missing
+                    # file would make initialize_app() fall back to ADC and
+                    # crash, so drop it for this init.
+                    os.environ.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
                     firebase_admin.initialize_app(options={
                         "projectId": os.environ.get(
                             "FIREBASE_PROJECT_ID", "mainframe-e3b13")})
