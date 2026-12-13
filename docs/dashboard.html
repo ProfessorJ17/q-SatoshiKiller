@@ -255,16 +255,27 @@ async function saveProfile(){
   const oldClaims = new Set(cur.claims || []);
   const claimsCol = db.collection('claims');
   const created = [];
-  try {
-    for (const cid of desired) {
-      if (oldClaims.has(cid)) continue;   // already mine
+  const taken = [];
+  for (const cid of desired) {
+    if (oldClaims.has(cid)) continue;   // already mine
+    try {
       await claimsCol.doc(cid).create({ uid: user.uid });
       created.push(cid);
+    } catch (e) {
+      // conflict: adopt it if the claim is already owned by THIS uid
+      // (stale/missing claims list on the user doc), else it's taken
+      const c = await claimsCol.doc(cid).get().catch(() => null);
+      if (c && c.exists && c.data().uid === user.uid) {
+        created.push(cid);
+      } else {
+        taken.push(cid.split(':')[0]);
+      }
     }
-  } catch (e) {
+  }
+  if (taken.length) {
     for (const cid of created)
       await claimsCol.doc(cid).delete().catch(() => {});
-    msg.textContent = 'that name / email / address is already taken';
+    msg.textContent = 'already taken: ' + [...new Set(taken)].join(', ');
     return;
   }
   for (const cid of oldClaims) {
