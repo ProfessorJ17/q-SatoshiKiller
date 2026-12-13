@@ -27,7 +27,7 @@ def test_mt19937_matches_std_reference():
 
 def test_mt32_space_and_determinism():
     g = Mt32Gen()
-    assert g.space() == 1 << 32
+    assert g.space() == (1 << 32) * 5
     a, b = g.candidate(0), g.candidate(12345)
     assert a == g.candidate(0) and b == g.candidate(12345)
     for k in (a, b):
@@ -116,14 +116,71 @@ def test_pattern_chunk_uncompressed_pubkey():
     assert f"{priv:064x}" in hits
 
 
+def test_bip39_seed_known_vector():
+    """Official BIP39 vector (entropy 7f..7f, passphrase 'TREZOR')."""
+    from kpool.bip39 import seed_from_mnemonic
+    mn = ("legal winner thank year wave sausage worth useful legal "
+          "winner thank yellow")
+    seed = seed_from_mnemonic(mn, "TREZOR")
+    assert seed.hex() == (
+        "2e8905819b8723fe2c1d161860e5ee1830318dbf49a83bd451cfb8440c28bd"
+        "6fa457fe1296106559a3c80937a1c1069be3a3a5bd381ee6260e8d9739fce1f607")
+
+
+def test_bip32_master_and_ckd_vectors():
+    """Official BIP32 test vector 1."""
+    from kpool.bip39 import master_from_seed, ckd_priv
+    seed = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    k, c = master_from_seed(seed)
+    assert f"{k:064x}" == (
+        "e8f32e723decf4051aefac8e2c93c9c5b214313817cdb01a1494b917c8436b35")
+    assert c.hex() == (
+        "873dff81c02f525623fd1fe5167eac3a55a049de3d314bb42ee227ffed37d508")
+    k0, c0 = ckd_priv(k, c, 0x80000000)   # m/0'
+    assert f"{k0:064x}" == (
+        "edb2e14f9ee77d26dd93b4ecede8d16ed408ce149b6cd80b0715a2d911a0afea")
+    assert c0.hex() == (
+        "47fdacbd0f1097043b78c63c20c34ef4ed9a111d980047ad16282c7ae6236141")
+
+
+def test_mnemonic_from_entropy_vector():
+    """BIP39: zero entropy -> 'abandon' x11 + 'about'."""
+    from kpool.bip39 import mnemonic_from_entropy
+    mn = mnemonic_from_entropy(bytes(16))
+    assert mn == " ".join(["abandon"] * 11 + ["about"])
+
+
+def test_bip39mt_space_determinism():
+    from kpool.patterns import Bip39MtGen
+    g = Bip39MtGen()
+    assert g.space() == (1 << 32) * 5 * 2
+    k1, k2 = g.candidate(0), g.candidate(123456789)
+    assert g.candidate(0) == k1
+    assert 1 <= k1 < N and 1 <= k2 < N
+
+
+def test_mt32_variants_cover_seeds():
+    """Every seed still reachable; variants are distinct slices."""
+    g = Mt32Gen()
+    assert g.space() == (1 << 32) * 5
+    # index 0 -> seed 0 variant 0; index 4 -> seed 0 variant 4
+    a = g.candidate(0)
+    b = g.candidate(4)
+    assert a != b
+    # variant 0 of seed s == old _mt_bytes(s)
+    assert g.candidate(5 * 7) == _priv_from_bytes(_mt_bytes(7))
+
+
 def test_registry_has_pattern_defaults():
     reg = SourceRegistry()
-    for name in ("pat-mt32", "pat-srand", "pat-hex", "seq-low"):
+    for name in ("pat-mt32", "pat-srand", "pat-hex", "pat-bip39-mt32",
+                 "seq-low"):
         assert name in reg.names()
     # index spaces match generator spaces
-    from kpool.patterns import Mt32Gen, SrandGen, HexPatGen
+    from kpool.patterns import (Bip39MtGen, HexPatGen, Mt32Gen, SrandGen)
     for name, gen in (("pat-mt32", Mt32Gen()), ("pat-srand", SrandGen()),
-                      ("pat-hex", HexPatGen())):
+                      ("pat-hex", HexPatGen()),
+                      ("pat-bip39-mt32", Bip39MtGen())):
         assert reg.total_keys(name) == gen.space()
 
 

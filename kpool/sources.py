@@ -37,19 +37,23 @@ def _pattern_defaults() -> dict:
     NOT built in -- the space depends on the wordlist; register e.g.
     "pat-pass-rockyou" in sources.json with range [0, words x mutations).
     """
-    from .patterns import HexPatGen, Mt32Gen, SrandGen
+    from .patterns import (Bip39MtGen, HexPatGen, Mt32Gen, SrandGen)
     return {
         "pat-mt32": {
             "url": "internal:mt19937-32bit-seed",
             "ranges": [["0", str(Mt32Gen().space())]],
         },
         "pat-srand": {
-            "url": "internal:srand-time-2009-2016",
+            "url": "internal:srand-time-2009-2026",
             "ranges": [["0", str(SrandGen().space())]],
         },
         "pat-hex": {
             "url": "internal:hex-patterns",
             "ranges": [["0", str(HexPatGen().space())]],
+        },
+        "pat-bip39-mt32": {
+            "url": "internal:trustwallet-bip39-mt32",
+            "ranges": [["0", str(Bip39MtGen().space())]],
         },
     }
 

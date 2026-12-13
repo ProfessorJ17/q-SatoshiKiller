@@ -389,7 +389,7 @@ def main():
     ap.add_argument("--source", default=None,
                     help="source name (pattern mode defaults to pat-<kind>)")
     ap.add_argument("--pattern", default=None,
-                    choices=["mt32", "srand", "hex", "pass"],
+                    choices=["mt32", "srand", "hex", "pass", "bip39mt"],
                     help="low-entropy generator mode (seedscan)")
     ap.add_argument("--wordlist", default=None,
                     help="passphrase wordlist file (required for --pattern pass)")
