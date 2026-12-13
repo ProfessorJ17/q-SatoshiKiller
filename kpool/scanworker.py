@@ -101,6 +101,10 @@ class ScanClient:
             a = await self._recv_op("assignment", "exhausted", "error")
             if a.get("op") == "exhausted":
                 print(f"[worker] source {a.get('source')} exhausted")
+                if self.pattern_spec:
+                    # pattern generators are pinned to their index space --
+                    # don't wander onto a different source's ranges
+                    return
                 self.source = None
                 continue
             if a.get("op") != "assignment":
