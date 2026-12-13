@@ -174,6 +174,9 @@ class AdminAPI:
                             "FIREBASE_PROJECT_ID", "mainframe-e3b13")})
             decoded = fb_auth.verify_id_token(id_token)
             email = (decoded.get("email") or "").lower()
+            if email not in self.admin_emails:
+                print(f"[admin] token valid but email {email!r} not admin")
             return email in self.admin_emails
-        except Exception:
+        except Exception as e:
+            print(f"[admin] firebase verify failed: {type(e).__name__}: {e}")
             return False
