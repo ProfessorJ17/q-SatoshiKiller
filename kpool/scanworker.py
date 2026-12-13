@@ -56,7 +56,9 @@ class ScanClient:
 
     async def _recv(self):
         line = await self._reader.readline()
-        return json.loads(line) if line else {}
+        if not line:
+            raise ConnectionError("server closed connection")
+        return json.loads(line)
 
     async def _recv_op(self, *expected):
         """Read until a response with one of `expected` ops arrives.
@@ -76,6 +78,20 @@ class ScanClient:
                 return msg
 
     async def run(self, max_units=None, workers: int = 1):
+        # reconnect loop: server restarts/crashes shouldn't kill the fleet.
+        # scanned_ranges are only marked on unit_done, so a dropped unit
+        # is simply reassigned -- no coverage is lost or double-counted.
+        while True:
+            try:
+                await self._session(max_units, workers)
+                return
+            except (ConnectionError, OSError) as e:
+                print(f"[worker] connection lost: {e}; retrying in 5s",
+                      flush=True)
+                self._reader = self._writer = None
+                await asyncio.sleep(5)
+
+    async def _session(self, max_units=None, workers: int = 1):
         resp = await self.connect()
         print(f"[worker] {resp}")
         if self.pattern_spec and self.use_gpu:
@@ -135,6 +151,9 @@ class ScanClient:
     async def _check_pattern_space(self):
         """Warn if the local generator's space doesn't match the server
         source's registered range size (coverage would drift)."""
+        if getattr(self, "_space_checked", False):
+            return
+        self._space_checked = True
         try:
             from .patterns import build_generator
             gen = build_generator(self.pattern_spec)
