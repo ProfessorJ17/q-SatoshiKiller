@@ -264,26 +264,42 @@ class PassphraseGen:
 
     def __init__(self, wordlist: str):
         self.path = wordlist
-        self._words = None
+        self._loaded = False
 
     def _load(self):
-        if self._words is None:
-            words = []
-            with open(self.path, encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    s = line.rstrip("\r\n")
-                    if s:
-                        words.append(s)
-            self._words = words
-        return self._words
+        """Memory-lean load: keep the raw file bytes + start/end offsets
+        for non-empty lines only (~350MB for rockyou vs ~2GB as str list).
+        Spawned worker processes each pay this once."""
+        if self._loaded:
+            return
+        from array import array
+        with open(self.path, "rb") as f:
+            data = f.read()
+        starts, ends = array("q"), array("q")
+        pos, n = 0, len(data)
+        while pos < n:
+            j = data.find(b"\n", pos)
+            if j < 0:
+                j = n
+            if data[pos:j].rstrip(b"\r"):
+                starts.append(pos)
+                ends.append(j)
+            pos = j + 1
+        self._data = data
+        self._starts = starts
+        self._ends = ends
+        self._loaded = True
 
     def space(self):
-        return len(self._load()) * _MUT_COUNT
+        self._load()
+        return len(self._starts) * _MUT_COUNT
 
     def candidate(self, i):
-        words = self._load()
+        self._load()
         wi, mi = divmod(int(i), _MUT_COUNT)
-        word = words[wi % len(words)]
+        wi %= len(self._starts)
+        word = self._data[self._starts[wi]:self._ends[wi]] \
+            .rstrip(b"\r").decode("utf-8", errors="replace")
         # regenerate the mi-th mutation deterministically
         for j, m in enumerate(_mutations(word)):
             if j == mi % _MUT_COUNT:

@@ -46,7 +46,7 @@ class AdminAPI:
 
             def _auth_ok(self):
                 auth = self.headers.get("Authorization", "")
-                if self.token and auth == f"Bearer {self.token}":
+                if api.token and auth == f"Bearer {api.token}":
                     return True
                 if auth.startswith("Bearer ") and api.admin_emails:
                     return api._firebase_admin_ok(auth[7:])
