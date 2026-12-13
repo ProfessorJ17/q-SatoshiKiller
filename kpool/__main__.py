@@ -1,0 +1,139 @@
+"""Entry point: python -m kpool --puzzle 140 --port 17403"""
+
+import argparse
+import asyncio
+import os
+
+from . import puzzles
+from .assigner import Assigner
+from .crypto import is_valid_pubkey33
+from .dpstore import DPStore
+from .ledger import make_ledger
+from .server import PoolServer
+from .admin import AdminAPI
+from .monitor import BalanceMonitor
+from .sources import SourceRegistry
+from .scanserver import ScanPoolServer
+
+
+async def amain(args):
+    puzzle = puzzles.get_puzzle(args.puzzle)
+    pubkey = bytes.fromhex(puzzle["pubkey"]) if isinstance(
+        puzzle["pubkey"], str) else puzzle["pubkey"]
+    assert is_valid_pubkey33(pubkey), "bad pubkey in registry"
+
+    ledger = make_ledger(args.ledger)
+    assigner = Assigner(puzzle, chunk_bits=args.chunk_bits,
+                        window_bits=args.window_bits, dp_bits=args.dp_bits)
+
+    def on_solution(k):
+        print(f"[solution] privkey = {k:064x}")
+
+    dpstore = DPStore(assigner, pubkey, on_solution=on_solution)
+    server = PoolServer(puzzle, assigner, dpstore, ledger,
+                        dp_bits=args.dp_bits, maintenance=args.maintenance)
+
+    # -- balance monitor: puzzle addresses + (later) found-key addresses ----
+    monitor = BalanceMonitor(interval=args.monitor_interval)
+
+    def on_balance_change(label, address, old, new):
+        print(f"[monitor] {label} {address}: {old} -> {new} sats")
+        ledger.event("kangaroo", "monitor",
+                     f"balance_change {address} {old}->{new}")
+        if new == 0:
+            # solved/swept address -- stop watching it
+            monitor.remove(label)
+            ledger.event("kangaroo", "monitor",
+                         f"disabled_zero_balance {address}")
+
+    monitor.on_change = on_balance_change
+    # watch ALL 160 puzzle addresses; zero-balance ones auto-disable
+    # (solved puzzles have no UTXO left)
+    import json as _json
+    paddr_path = os.path.join(os.path.dirname(__file__),
+                              "puzzle_addresses.json")
+    if os.path.exists(paddr_path):
+        all_puzzles = _json.load(open(paddr_path))
+        for n, addr in all_puzzles.items():
+            monitor.add(f"puzzle#{n}", addr)
+        print(f"[kpool] monitoring {len(all_puzzles)} puzzle addresses")
+    else:
+        for p in puzzles.PUZZLES.values():
+            monitor.add(f"puzzle:{p['address'][:10]}", p["address"])
+    monitor.start()
+
+    # -- scan pool --------------------------------------------------------------
+    scan_server = None
+    if args.scan_port:
+        sources = SourceRegistry(args.sources_file)
+        def _on_scan_hit(priv_hex, addr, sats, hid):
+            print(f"[scanpool] HIT {addr} {sats} sats (found_key #{hid})")
+            monitor.add(f"found:{hid}", addr)  # watch for new deposits
+        scan_server = ScanPoolServer(ledger, sources,
+                                     unit_keys=args.scan_unit,
+                                     on_hit=_on_scan_hit)
+
+    await server.start(args.host, args.port,
+                       tls_cert=args.tls_cert, tls_key=args.tls_key)
+    print(f"[kpool] puzzle #{args.puzzle} "
+          f"{puzzle['address']} on {args.host}:{args.port} "
+          f"(TLS={'on' if args.tls_cert else 'off'})")
+    print(f"[kpool] pubkey {pubkey.hex()}")
+    print(f"[kpool] ledger={args.ledger or os.environ.get('KPOOL_LEDGER','sqlite')}")
+
+    admin = AdminAPI(dpstore, ledger, host=args.admin_host,
+                     port=args.admin_port, monitor=monitor)
+    if args.admin_port:
+        admin.start()
+
+    servers = [server._server]
+    if scan_server is not None:
+        ssrv = await scan_server.start(args.host, args.scan_port)
+        servers.append(ssrv)
+        print(f"[kpool] scan pool on {args.host}:{args.scan_port} "
+              f"(sources: {', '.join(sources.names())})")
+        # watch found-key addresses for NEW deposits after hits
+        def watch_found():
+            for fid, pool, ts, addr, amt, src, rev in ledger.found_keys():
+                if addr:
+                    monitor.add(f"found:{fid}", addr)
+        watch_found()
+
+    async with servers[0]:
+        if len(servers) > 1:
+            await asyncio.gather(*(s.serve_forever() for s in servers))
+        else:
+            await servers[0].serve_forever()
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="kpool")
+    ap.add_argument("--puzzle", type=int, required=True,
+                    help="puzzle number (140/145/150/155/160)")
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=17403)
+    ap.add_argument("--dp-bits", type=int, default=24)
+    ap.add_argument("--chunk-bits", type=int, default=48)
+    ap.add_argument("--window-bits", type=int, default=40)
+    ap.add_argument("--ledger", default=None,
+                    help="sqlite|firestore (default env KPOOL_LEDGER or sqlite)")
+    ap.add_argument("--maintenance", action="store_true")
+    ap.add_argument("--tls-cert", default=None)
+    ap.add_argument("--tls-key", default=None)
+    ap.add_argument("--admin-host", default="127.0.0.1")
+    ap.add_argument("--admin-port", type=int, default=0,
+                    help="0 disables admin API")
+    ap.add_argument("--scan-port", type=int, default=0,
+                    help="enable scan pool on this port (0=off)")
+    ap.add_argument("--scan-unit", type=int, default=1 << 20,
+                    help="keys per scan assignment unit")
+    ap.add_argument("--sources-file", default=None,
+                    help="JSON file with extra scan sources")
+    ap.add_argument("--monitor-interval", type=float, default=300.0,
+                    help="seconds between balance checks")
+    args = ap.parse_args()
+    asyncio.run(amain(args))
+
+
+if __name__ == "__main__":
+    main()

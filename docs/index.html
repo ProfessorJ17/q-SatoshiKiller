@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kpool — join the Bitcoin puzzle pools</title>
+<style>
+  :root{--bg:#0d1117;--card:#161b22;--bd:#30363d;--tx:#e6edf3;--mut:#8b949e;--grn:#3fb950;--blu:#58a6ff}
+  *{box-sizing:border-box}
+  body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--tx);max-width:860px;margin:0 auto;padding:2rem 1rem;line-height:1.55}
+  h1{border-bottom:1px solid var(--bd);padding-bottom:.5rem}
+  h2{margin-top:2rem}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:1.2rem;margin:1rem 0}
+  pre{background:#0d1117;border:1px solid var(--bd);border-radius:8px;padding:.9rem;overflow-x:auto;font-size:.85rem;position:relative}
+  code{font-family:ui-monospace,Consolas,monospace;color:#79c0ff}
+  .copy{position:absolute;top:.4rem;right:.4rem;background:#21262d;border:1px solid var(--bd);color:var(--tx);border-radius:6px;padding:.2rem .6rem;font-size:.75rem;cursor:pointer}
+  .copy:hover{background:#30363d}
+  .muted{color:var(--mut);font-size:.9rem}
+  .tag{display:inline-block;background:#1f6feb22;color:var(--blu);border:1px solid #1f6feb55;border-radius:20px;padding:.1rem .7rem;font-size:.8rem;margin-right:.4rem}
+  .warn{border-left:3px solid #d29922;padding-left:1rem}
+  table{width:100%;border-collapse:collapse}
+  td,th{padding:.45rem .6rem;border-bottom:1px solid var(--bd);text-align:left;font-size:.9rem}
+  a{color:var(--blu)}
+</style>
+</head>
+<body>
+<h1>⚡ kpool — Bitcoin puzzle pools</h1>
+<p class="muted">
+  Two pooled solvers, one ledger. <b>Kangaroo pool</b> attacks the
+  pubkey-exposed Bitcoin puzzle transactions (#140–#160) with a
+  distributed Pollard's-kangaroo protocol. <b>Scan pool</b> sweeps
+  sequential/weak private-key ranges for addresses that still hold
+  unspent balances — privatekeys.pw-style, but pooled with persistent
+  memory so nobody double-scans.
+</p>
+
+<div class="card warn">
+  <b>Honest math:</b> these are lottery-scale efforts. Puzzle #140 has
+  ~9×10²⁰ expected kangaroo steps; even a few hundred GPUs is a
+  multi-year campaign. The scan pool finds only keys whose addresses
+  are on the pool watchlist. Join for fun, portfolio, or community —
+  not because the EV is good.
+</div>
+
+<h2>1 · Join the kangaroo pool</h2>
+<div class="card">
+  <p>Requires the open-source <code>collider</code> worker
+  (<a href="https://github.com/hevnsnt/collider">hevnsnt/collider</a>).</p>
+  <pre>git clone https://github.com/hevnsnt/collider
+cd collider
+# build per its README (CPU build is fine to start)
+
+./collider --pool <b>POOL_HOST</b>:17403 --worker <b>YOUR_BTC_ADDRESS</b></pre>
+  <p class="muted">Replace <code>POOL_HOST</code> with the pool address
+  (announced on the repo / Discord). Your worker id is a Bitcoin
+  address you control — that's where your share of any prize goes.</p>
+</div>
+
+<h2>2 · Join the scan pool</h2>
+<div class="card">
+  <p>Any machine with Python 3.10+:</p>
+  <pre>git clone https://github.com/ProfessorJ17/q-SatoshiKiller
+cd q-SatoshiKiller
+pip install -r requirements.txt
+
+# CPU worker (~20k keys/s per process):
+python -m kpool.scanworker --pool <b>POOL_HOST</b>:17410 \
+    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt
+
+# GPU worker (OpenCL; ~9M keys/s on GTX 1050 Ti):
+python -m kpool.scanworker --pool <b>POOL_HOST</b>:17410 \
+    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt --gpu</pre>
+  <p class="muted">Get <code>watchlist.txt</code> from the repo admin or
+  build it: <code>python tools/build_watchlist.py -o watchlist.txt</code>.
+  NVIDIA/AMD OpenCL drivers required for <code>--gpu</code>.</p>
+</div>
+
+<h2>3 · Dashboard &amp; leaderboard</h2>
+<div class="card">
+  <p>Sign in with Google or email to see per-pool contribution %.
+  Private keys are <b>never</b> visible to users — admin-only.</p>
+  <p><a href="../web/index.html">Open the dashboard</a> (paste the
+  Firebase config first — see KPOOL.md).</p>
+</div>
+
+<h2>How rewards work</h2>
+<div class="card">
+  <table>
+    <tr><th>Pool</th><th>Credit unit</th><th>On a hit</th></tr>
+    <tr><td>Kangaroo</td><td>accepted distinguished points</td>
+        <td>workers active since the previous hit split the prize
+            ∝ their DPs in that period</td></tr>
+    <tr><td>Scan</td><td>keys scanned</td>
+        <td>same rule, per hit, per pool</td></tr>
+  </table>
+  <p class="muted">Period counters reset on every hit — if you join
+  late you only earn on hits found after you started working. Found
+  keys and amounts accumulate; the admin sweeps and pays out.</p>
+</div>
+
+<h2>Run your own server</h2>
+<div class="card">
+  <pre>pip install -r requirements.txt
+python -m kpool --puzzle 140 --port 17403 --scan-port 17410 --admin-port 8080
+# expose with a tunnel, e.g.:
+cloudflared tunnel --url tcp://localhost:17403</pre>
+  <p class="muted">Full runbook: <a href="../KPOOL.md">KPOOL.md</a> in the repo.</p>
+</div>
+
+<p class="muted">kpool · ProfessorJ17 · MIT-style: use at your own risk,
+keys are found by math not magic.</p>
+<script>
+// one-click copy for every <pre> block
+for (const pre of document.querySelectorAll('pre')) {
+  const b = document.createElement('button');
+  b.className = 'copy'; b.textContent = 'copy';
+  b.onclick = () => navigator.clipboard.writeText(pre.innerText);
+  pre.appendChild(b);
+}
+</script>
+</body>
+</html>

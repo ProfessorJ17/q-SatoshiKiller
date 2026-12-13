@@ -1,0 +1,103 @@
+"""Scan-source registry for the sequential/weak-key pool.
+
+A "source" is a named set of private-key ranges [start, end) that workers
+scan linearly (key -> pubkey -> address -> check unspent). Sites like
+privatekeys.pw publish exactly these kinds of ranges; add more by editing
+sources.json -- the server remembers scanned areas per source so no range
+is ever handed out twice.
+
+sources.json format:
+  {"sources": {"<name>": {"url": "...", "ranges": [["start","end"], ...]}}}
+Keys are decimal integers (Python ints, arbitrary precision).
+"""
+
+import json
+import os
+from bisect import bisect_right
+
+DEFAULT_SOURCES = {
+    # classic sequential low keys -- the territory privatekeys.pw-style
+    # sites cover; new deposits still trickle in
+    "seq-low": {
+        "url": "https://privatekeys.pw",
+        "ranges": [["1", str(1 << 32)]],
+    },
+    # unsolved small puzzles are sequential-scan territory too
+    # (address-only => no kangaroo shortcut). Ranges added dynamically
+    # from puzzles.py for n where pubkey is NOT exposed.
+}
+
+
+class SourceRegistry:
+    def __init__(self, path: str | None = None):
+        self.sources = {}
+        data = {}
+        if path and os.path.exists(path):
+            with open(path) as f:
+                data = json.load(f).get("sources", {})
+        for name, spec in {**DEFAULT_SOURCES, **data}.items():
+            self.add_source(name, spec.get("url", ""), spec.get("ranges", []))
+
+    def add_source(self, name: str, url: str, ranges: list):
+        norm = [(int(a), int(b)) for a, b in ranges if int(b) > int(a)]
+        norm.sort()
+        self.sources[name] = {"url": url, "ranges": norm}
+
+    def names(self):
+        return sorted(self.sources)
+
+    def total_keys(self, name: str) -> int:
+        return sum(b - a for a, b in self.sources[name]["ranges"])
+
+    # -- gap finding ---------------------------------------------------------
+
+    @staticmethod
+    def _subtract(ranges, scanned):
+        """ranges - scanned -> list of [a,b) gaps."""
+        gaps = []
+        for a, b in ranges:
+            cur = a
+            for sa, sb in scanned:
+                if sb <= cur or sa >= b:
+                    continue
+                if sa > cur:
+                    gaps.append((cur, min(sa, b)))
+                cur = max(cur, sb)
+                if cur >= b:
+                    break
+            if cur < b:
+                gaps.append((cur, b))
+        return gaps
+
+    def next_assignment(self, name: str, scanned: list, unit: int,
+                        cursor: int = 0):
+        """Return (start,end) of up to `unit` unscanned keys, or None.
+
+        `cursor` is a rotating offset so concurrent workers spread across
+        the source instead of all hitting the same frontier.
+        """
+        spec = self.sources.get(name)
+        if not spec:
+            return None
+        gaps = self._subtract(spec["ranges"], scanned)
+        if not gaps:
+            return None
+        # flatten gap list into candidate windows; pick by cursor rotation
+        total = sum(b - a for a, b in gaps)
+        if total <= 0:
+            return None
+        pos = cursor % total
+        for a, b in gaps:
+            size = b - a
+            if pos >= size:
+                pos -= size
+                continue
+            start = a + pos
+            end = min(start + unit, b)
+            return start, end
+        return None
+
+    def coverage(self, name: str, scanned: list):
+        total = self.total_keys(name)
+        done = sum(b - a for a, b in scanned)
+        return done, total

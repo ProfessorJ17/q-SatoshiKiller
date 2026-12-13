@@ -1,0 +1,42 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Leaderboard docs: id = "{pool}_{worker}". Readable by signed-in
+    // users; contain ONLY aggregates (units, hits, share, email) --
+    // never private key material.
+    match /workers/{doc} {
+      allow read: if request.auth != null;
+      allow write: if false;   // Admin SDK only
+    }
+
+    // Admin-only collections: events, hits, found_keys, scanned_ranges.
+    // hits/found_keys contain privkey fields -- NO client may read them.
+    // The Admin SDK bypasses rules so the pool server and admin API work.
+    match /events/{id}     { allow read, write: if false; }
+    match /hits/{id}       { allow read, write: if false; }
+    match /found_keys/{id} { allow read, write: if false; }
+    match /scanned_ranges/{id} { allow read, write: if false; }
+
+    // Legacy v1 collection (kangaroo solutions) -- same deny-all.
+    match /solutions/{id}  { allow read, write: if false; }
+
+    // users/{uid}: read/write own doc only; whitelisted fields.
+    match /users/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow create: if request.auth != null && request.auth.uid == uid
+                    && request.resource.data.keys()
+                       .hasOnly(['email', 'addresses', 'created_at'])
+                    && request.resource.data.email == request.auth.token.email;
+      allow update: if request.auth != null && request.auth.uid == uid
+                    && request.resource.data.diff(resource.data)
+                       .affectedKeys().hasOnly(['addresses', 'email'])
+                    && request.resource.data.email == resource.data.email;
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+ledger.db
+*.db
+watchlist.txt
+firebase-service-account*.json
+serviceAccount*.json

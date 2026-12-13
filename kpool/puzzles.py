@@ -1,0 +1,49 @@
+"""Puzzle registry: pubkey-exposed Bitcoin puzzles usable with kangaroo.
+
+Ranges follow the puzzle construction: puzzle N key in [2^(N-1), 2^N - 1].
+Pubkeys/addresses taken from the pzsolve built-in database (verified
+against an independent reference by that project). Always re-check balances
+on-chain before running a long campaign.
+"""
+
+PUZZLES = {
+    140: {
+        "address": "1QKBaU6WAeycb3DbKbLBkX7vJiaS8r42Xo",
+        "pubkey": "031f6a332d3c5c4f2de2378c012f429cd109ba07d69690c6c701b6bb87860d6640",
+        "hash160": "ffbb35a7bb9bbe16c1aa2534f7ff11d59c8e3d1a",
+    },
+    145: {
+        "address": "19GpszRNUej5yYqxXoLnbZWKew3KdVLkXg",
+        "pubkey": "03afdda497369e219a2c1c369954a930e4d3740968e5e4352475bcffce3140dae5",
+        "hash160": None,
+    },
+    150: {
+        "address": "1MUJSJYtGPVGkBCTqGspnxyHahpt5Te8jy",
+        "pubkey": "03137807790ea7dc6e97901c2bc87411f45ed74a5629315c4e4b03a0a102250c49",
+        "hash160": None,
+    },
+    155: {
+        "address": "1AoeP37TmHdFh8uN72fu9AqgtLrUwcv2wJ",
+        "pubkey": "035cd1854cae45391ca4ec428cc7e6c7d9984424b954209a8eea197b9e364c05f6",
+        "hash160": None,
+    },
+    160: {
+        "address": "1NBC8uXJy1GiJ6drkiZa1WuKn51ps7EPTv",
+        "pubkey": "02e0a8b039282faf6fe0fd769cfbc4b6b4cf8758ba68220eac420e32b91ddfa673",
+        "hash160": None,
+    },
+}
+
+
+def range_for(puzzle_n: int):
+    lo = 1 << (puzzle_n - 1)
+    hi = (1 << puzzle_n) - 1
+    return lo, hi
+
+
+def get_puzzle(n: int):
+    p = PUZZLES[n]
+    lo, hi = range_for(n)
+    return {"n": n, "address": p["address"],
+            "pubkey": bytes.fromhex(p["pubkey"]),
+            "hash160": p.get("hash160"), "range_start": lo, "range_end": hi}

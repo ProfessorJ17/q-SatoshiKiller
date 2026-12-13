@@ -1,0 +1,6 @@
+# kpool dependencies (kangaroo pool server needs none beyond stdlib;
+# these are for the scan worker GPU path, tests, and Firebase ledger)
+coincurve>=18.0
+numpy>=1.26
+pyopencl>=2023.1
+firebase-admin>=6.5

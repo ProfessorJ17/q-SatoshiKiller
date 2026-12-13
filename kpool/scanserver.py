@@ -1,0 +1,279 @@
+"""Sequential/weak-key scan pool server (JSON-lines over TCP).
+
+Protocol (one JSON object per line, UTF-8):
+
+  -> {"op":"hello","worker":"<payout-address-or-id>"}
+  <- {"op":"hello_ok"}
+  -> {"op":"sources"}
+  <- {"op":"sources","items":[{name,url,keys_scanned,keys_total,pct}]}
+  -> {"op":"work","source":"seq-low"}
+  <- {"op":"assignment","source","start","end","keys":N}
+     or {"op":"exhausted","source":...}
+  -> {"op":"unit_done","start":N,"end":M}        # worker finished a unit
+  <- {"op":"credited","units":K}
+  -> {"op":"hit","privkey_hex":"<64 hex>"}      # candidate unspent key
+  <- {"op":"hit_result","ok":bool,"address","amount_sats"}
+       -- the privkey is NEVER echoed back or broadcast
+  -> {"op":"stats"}  <- {"op":"stats", ...share...}
+  -> {"op":"ping"}   <- {"op":"pong"}
+
+Scanned areas are persisted in the ledger (scanned_ranges) and loaded into
+memory at startup -- a range is never assigned twice, across restarts.
+
+Hit validation is server-side: the worker sends ONLY the privkey; the
+server derives both compressed and uncompressed P2PKH addresses and checks
+balances itself. A worker cannot fake a hit (address is derived, not
+claimed) and cannot see other workers' keys.
+"""
+
+import asyncio
+import hashlib
+import json
+import time
+
+from . import crypto
+from .sources import SourceRegistry
+
+# ---- address derivation (no external deps) ---------------------------------
+
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def _b58check(payload: bytes) -> str:
+    b = payload + hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+    n = int.from_bytes(b, "big")
+    out = ""
+    while n:
+        n, r = divmod(n, 58)
+        out = _B58[r] + out
+    pad = 0
+    for c in b:
+        if c == 0:
+            pad += 1
+        else:
+            break
+    return "1" * pad + out
+
+
+def hash160(b: bytes) -> bytes:
+    return hashlib.new("ripemd160", hashlib.sha256(b).digest()).digest()
+
+
+def p2pkh_addresses(privkey_int: int):
+    """Both compressed and uncompressed P2PKH addresses for a privkey."""
+    from coincurve import PrivateKey
+    pk = PrivateKey((privkey_int % crypto.N).to_bytes(32, "big")).public_key
+    addrs = []
+    for fmt in (pk.format(compressed=True), pk.format(compressed=False)):
+        addrs.append(_b58check(b"\x00" + hash160(fmt)))
+    return addrs
+
+
+# ---- server -----------------------------------------------------------------
+
+class ScanWorker:
+    __slots__ = ("reader", "writer", "name", "last")
+
+    def __init__(self, reader, writer):
+        self.reader = reader
+        self.writer = writer
+        self.name = None
+        self.last = time.time()
+
+    async def send(self, obj: dict):
+        self.writer.write((json.dumps(obj) + "\n").encode())
+        await self.writer.drain()
+
+
+class ScanPoolServer:
+    def __init__(self, ledger, sources: SourceRegistry,
+                 unit_keys: int = 1 << 20, balance_fn=None,
+                 on_hit=None):
+        self.ledger = ledger
+        self.sources = sources
+        self.unit_keys = unit_keys
+        self.balance_fn = balance_fn or self._default_balance
+        self.on_hit = on_hit or (lambda *a: None)
+        self._conns = set()
+        self._cursors = {}          # source -> rotating offset
+        self._server = None
+        # scanned intervals in memory: source -> sorted [(a,b)]
+        self._scanned = {}
+        for name in sources.names():
+            self._scanned[name] = sorted(self.ledger.scanned_ranges(name))
+
+    @staticmethod
+    def _default_balance(address: str) -> int:
+        import urllib.request
+        url = f"https://mempool.space/api/address/{address}"
+        with urllib.request.urlopen(url, timeout=10) as r:
+            d = json.loads(r.read())
+        cs, ms = d.get("chain_stats", {}), d.get("mempool_stats", {})
+        return (cs.get("funded_txo_sum", 0) + ms.get("funded_txo_sum", 0)
+                - cs.get("spent_txo_sum", 0) - ms.get("spent_txo_sum", 0))
+
+    async def start(self, host="0.0.0.0", port=17410):
+        self._server = await asyncio.start_server(self._handle, host, port)
+        return self._server
+
+    # -- connection loop ---------------------------------------------------------
+
+    async def _handle(self, reader, writer):
+        w = ScanWorker(reader, writer)
+        self._conns.add(w)
+        try:
+            while True:
+                line = await reader.readline()
+                if not line:
+                    break
+                w.last = time.time()
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    await w.send({"op": "error", "why": "bad json"})
+                    continue
+                await self._dispatch(w, msg)
+        except (asyncio.IncompleteReadError, ConnectionResetError,
+                BrokenPipeError):
+            pass
+        finally:
+            self._conns.discard(w)
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    async def _dispatch(self, w: ScanWorker, msg: dict):
+        op = msg.get("op")
+        if op == "hello":
+            name = str(msg.get("worker", "")).strip()
+            if not name:
+                await w.send({"op": "error", "why": "empty worker"})
+                return
+            w.name = name
+            self.ledger.register_worker("scan", name)
+            await w.send({"op": "hello_ok", "worker": name})
+        elif w.name is None:
+            await w.send({"op": "error", "why": "auth first"})
+        elif op == "sources":
+            await w.send({"op": "sources", "items": self._source_status()})
+        elif op == "work":
+            await self._assign(w, msg.get("source", ""))
+        elif op == "unit_done":
+            await self._unit_done(w, msg)
+        elif op == "hit":
+            await self._hit(w, msg)
+        elif op == "stats":
+            row = next((r for r in self.ledger.leaderboard("scan", 1000)
+                        if r["worker"] == w.name), None)
+            await w.send({"op": "stats", **(row or {"worker": w.name,
+                                                   "units": 0, "share": 0})})
+        elif op == "ping":
+            await w.send({"op": "pong"})
+        else:
+            await w.send({"op": "error", "why": f"unknown op {op}"})
+
+    # -- work assignment -----------------------------------------------------------
+
+    def _source_status(self):
+        out = []
+        for name in self.sources.names():
+            scanned = self._scanned.get(name, [])
+            done, total = self.sources.coverage(name, scanned)
+            out.append({"name": name,
+                        "url": self.sources.sources[name]["url"],
+                        "keys_scanned": done, "keys_total": total,
+                        "pct": (done / total * 100) if total else 0.0})
+        return out
+
+    async def _assign(self, w: ScanWorker, source: str):
+        if source not in self.sources.sources:
+            await w.send({"op": "error", "why": "unknown source"})
+            return
+        cur = self._cursors.get(source, 0)
+        self._cursors[source] = cur + self.unit_keys
+        gap = self.sources.next_assignment(
+            source, self._scanned.get(source, []), self.unit_keys, cursor=cur)
+        if gap is None:
+            await w.send({"op": "exhausted", "source": source})
+            return
+        start, end = gap
+        await w.send({"op": "assignment", "source": source,
+                      "start": str(start), "end": str(end),
+                      "keys": end - start})
+
+    async def _unit_done(self, w: ScanWorker, msg: dict):
+        try:
+            start = int(msg["start"]); end = int(msg["end"])
+        except Exception:
+            await w.send({"op": "error", "why": "bad unit_done"})
+            return
+        # sanity: within some known source and reasonable size
+        if end <= start or (end - start) > self.unit_keys * 4:
+            await w.send({"op": "error", "why": "bad range"})
+            return
+        units = end - start
+        self.ledger.credit("scan", w.name, units)
+        # find which source this belongs to and mark scanned
+        for name in self.sources.names():
+            if any(a <= start and end <= b
+                   for a, b in self.sources.sources[name]["ranges"]):
+                self.ledger.mark_scanned(name, start, end, w.name)
+                self._scanned.setdefault(name, []).append((start, end))
+                self._scanned[name].sort()
+                break
+        await w.send({"op": "credited", "units": units})
+
+    # -- hits -----------------------------------------------------------------------
+
+    async def _hit(self, w: ScanWorker, msg: dict):
+        try:
+            priv = int(msg["privkey_hex"], 16)
+        except Exception:
+            await w.send({"op": "hit_result", "ok": False,
+                          "why": "bad privkey"})
+            return
+        if not (1 <= priv < crypto.N):
+            await w.send({"op": "hit_result", "ok": False,
+                          "why": "privkey out of range"})
+            return
+        priv_hex = f"{priv:064x}"
+        if self.ledger.privkey_recorded(priv_hex):
+            # resubmitting a known key would fake extra hits and reset
+            # the reward period -- reject duplicates outright.
+            await w.send({"op": "hit_result", "ok": False,
+                          "why": "already recorded"})
+            return
+        # server derives addresses -- worker cannot lie about the address
+        addrs = p2pkh_addresses(priv)
+        best_addr, best_bal = None, 0
+        for a in addrs:
+            try:
+                bal = await asyncio.get_event_loop().run_in_executor(
+                    None, self.balance_fn, a)
+            except Exception:
+                continue
+            if bal > best_bal:
+                best_addr, best_bal = a, bal
+        if not best_addr or best_bal <= 0:
+            # not actually unspent -- still credit a small amount? No:
+            # hits must be real or the ledger is gameable.
+            await w.send({"op": "hit_result", "ok": False,
+                          "why": "no unspent balance"})
+            return
+        hid = self.ledger.record_hit(
+            "scan", f"key:{priv_hex[:16]}...", priv_hex,
+            best_addr, best_bal, source=w.name)
+        self.on_hit(priv_hex, best_addr, best_bal, hid)
+        # notify all connected workers that a hit occurred (no key!)
+        for c in list(self._conns):
+            if c.name and c.name != w.name:
+                try:
+                    await c.send({"op": "hit_notice",
+                                  "address": best_addr,
+                                  "amount_sats": best_bal})
+                except Exception:
+                    pass
+        await w.send({"op": "hit_result", "ok": True,
+                      "address": best_addr, "amount_sats": best_bal})
