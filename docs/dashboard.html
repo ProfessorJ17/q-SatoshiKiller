@@ -43,6 +43,9 @@
   <button onclick="doAuth(false)">Sign in</button>
   <button onclick="doAuth(true)">Sign up</button>
   <button class="gh" onclick="doGoogle()">Continue with Google</button>
+  <p class="muted">Sign in with Google or email to view per-pool
+  contribution %. View-only access — wallet custody remains strictly
+  admin-managed.</p>
   <p class="muted" id="authErr"></p>
 </div>
 
@@ -83,12 +86,12 @@
 <script>
 // ---- paste your Firebase web config here ----
 const firebaseConfig = {
-  apiKey: "PASTE_API_KEY",
-  authDomain: "PASTE_PROJECT.firebaseapp.com",
-  projectId: "PASTE_PROJECT_ID",
-  storageBucket: "PASTE_PROJECT.appspot.com",
-  messagingSenderId: "PASTE_SENDER_ID",
-  appId: "PASTE_APP_ID"
+  apiKey: "AIzaSyDYXyAmDC_HF4scI21VeLlS4aM2k2RJ1Wc",
+  authDomain: "mainframe-e3b13.firebaseapp.com",
+  projectId: "mainframe-e3b13",
+  storageBucket: "mainframe-e3b13.firebasestorage.app",
+  messagingSenderId: "85561924382",
+  appId: "1:85561924382:web:5d5eddda04a466ec56870f"
 };
 try {
 firebase.initializeApp(firebaseConfig);
