@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<!--
+  kpool dashboard — Firebase email/password + Google login.
+
+  Setup:
+    1. Firebase project -> enable Email/Password AND Google auth providers.
+    2. Enable Firestore, deploy ../firebase/firestore.rules.
+    3. Paste web config below; serve statically.
+
+  Two pools tracked:
+    - kangaroo: puzzles #140-#160 (DP credits)
+    - scan:     sequential/weak-key sources (keys scanned + hits)
+
+  Reward rule shown per pool: on each hit, only workers active since the
+  previous hit share the cut (server computes shares; dashboard shows the
+  leaderboard that determines them).
+
+  Private keys are NEVER readable here: hits/found_keys/solutions are
+  deny-all in firestore.rules. Admin reveal is on the admin HTTP API only.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>kpool dashboard</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:820px;margin:2rem auto;padding:0 1rem;background:#0d1117;color:#e6edf3}
+  input,button{padding:.5rem;margin:.2rem 0;width:100%;box-sizing:border-box;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px}
+  button{background:#238636;border:none;cursor:pointer}
+  button.gh{background:#1f6feb}
+  table{width:100%;border-collapse:collapse;margin-top:.6rem}
+  td,th{padding:.4rem;border-bottom:1px solid #30363d;text-align:left}
+  .card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:1rem;margin-top:1rem}
+  .muted{color:#8b949e;font-size:.85rem}
+  #authView,#appView{display:none}
+  h3{margin:.2rem 0 .6rem}
+</style>
+</head>
+<body>
+<div id="authView" class="card">
+  <h2>kpool login</h2>
+  <input id="email" type="email" placeholder="email">
+  <input id="pass" type="password" placeholder="password">
+  <button onclick="doAuth(false)">Sign in</button>
+  <button onclick="doAuth(true)">Sign up</button>
+  <button class="gh" onclick="doGoogle()">Continue with Google</button>
+  <p class="muted" id="authErr"></p>
+</div>
+
+<div id="appView">
+  <h2>kpool dashboard</h2>
+  <p class="muted" id="who"></p>
+  <div class="card">
+    <h3>Your mining addresses</h3>
+    <input id="addr" placeholder="1YourBitcoinAddress...">
+    <button onclick="addAddress()">Add address</button>
+    <ul id="addrList"></ul>
+    <p class="muted">Kangaroo pool: use this address as collider's --worker.
+    Scan pool: same address as the worker id in scanworker.</p>
+  </div>
+  <div class="card">
+    <h3>Kangaroo pool — puzzles #140–#160</h3>
+    <table><thead><tr><th>#</th><th>address</th><th>DPs</th><th>hits</th><th>share</th></tr></thead>
+    <tbody id="boardK"></tbody></table>
+  </div>
+  <div class="card">
+    <h3>Scan pool — weak-key sources</h3>
+    <table><thead><tr><th>#</th><th>worker</th><th>keys scanned</th><th>hits</th><th>share</th></tr></thead>
+    <tbody id="boardS"></tbody></table>
+    <p class="muted">On each hit, only workers active since the previous
+    hit share the cut — the server snapshots eligible shares per hit.</p>
+  </div>
+  <div class="card" id="adminCard" style="display:none">
+    <h3>Admin</h3>
+    <div id="adminFound"></div>
+    <div id="adminHits"></div>
+  </div>
+  <button onclick="firebase.auth().signOut()">Sign out</button>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// ---- paste your Firebase web config here ----
+const firebaseConfig = {
+  apiKey: "PASTE_API_KEY",
+  authDomain: "PASTE_PROJECT.firebaseapp.com",
+  projectId: "PASTE_PROJECT_ID",
+  storageBucket: "PASTE_PROJECT.appspot.com",
+  messagingSenderId: "PASTE_SENDER_ID",
+  appId: "PASTE_APP_ID"
+};
+try {
+firebase.initializeApp(firebaseConfig);
+} catch (e) {
+  document.getElementById('authView').style.display = 'block';
+  document.getElementById('authErr').textContent =
+    'Firebase config missing — paste your project config into ' +
+    'docs/dashboard.html (see KPOOL.md). (' + e.message + ')';
+  throw e;
+}
+const auth = firebase.auth();
+const db = firebase.firestore();
+
+// ---- admin panel -------------------------------------------------------
+// Cosmetic gate only -- the admin API verifies the Firebase ID token
+// server-side against KPOOL_ADMIN_EMAILS. Keep this list in sync.
+const ADMIN_EMAILS = ['moddarkrevolt@gmail.com'];
+const ADMIN_API = 'https://654a-74-167-41-222.ngrok-free.app';
+
+async function adminFetch(path, opts = {}) {
+  const t = await auth.currentUser.getIdToken();
+  const r = await fetch(ADMIN_API + path, {
+    ...opts,
+    headers: { 'Authorization': 'Bearer ' + t,
+               'Content-Type': 'application/json' }
+  });
+  return r.json();
+}
+
+function fmtTs(ts) {
+  return ts ? new Date(ts * 1000).toLocaleString() : '';
+}
+
+async function loadAdmin(){
+  const card = document.getElementById('adminCard');
+  card.style.display = 'block';
+  try {
+    const fk = await adminFetch('/admin/found_keys');
+    const rows = (fk.found_keys || []).map(k => `
+      <tr><td>${k.id}</td><td>${k.pool}</td>
+          <td>${k.address || ''}</td>
+          <td>${(k.amount_sats || 0).toLocaleString()}</td>
+          <td>${k.source || ''}</td><td>${fmtTs(k.ts)}</td>
+          <td>${k.revealed ? 'revealed' :
+            `<button onclick="revealKey(${k.id},this)">reveal</button>`}</td>
+      </tr>`).join('');
+    document.getElementById('adminFound').innerHTML = `
+      <h3>Found keys (unspent balances)</h3>
+      <table><thead><tr><th>id</th><th>pool</th><th>address</th>
+        <th>amount (sats)</th><th>found by</th><th>when</th><th></th>
+      </tr></thead><tbody>${rows ||
+        '<tr><td colspan="7" class="muted">none yet</td></tr>'}</tbody></table>`;
+
+    const hits = await adminFetch('/admin/hits');
+    const hrows = (hits.hits || []).map(h => {
+      const sh = Object.entries(h.shares || {})
+        .map(([w, s]) => `${w}: ${(s * 100).toFixed(2)}%`).join('<br>');
+      return `<tr><td>${h.id}</td><td>${h.pool}</td><td>${h.target}</td>
+        <td>${h.address || ''}</td>
+        <td>${(h.amount_sats || 0).toLocaleString()}</td>
+        <td>${fmtTs(h.ts)}</td><td>${sh || '—'}</td></tr>`;
+    }).join('');
+    document.getElementById('adminHits').innerHTML = `
+      <h3>Hits &amp; reward shares</h3>
+      <p class="muted">Shares = % of that hit's cut for workers active
+      since the previous hit.</p>
+      <table><thead><tr><th>id</th><th>pool</th><th>target</th>
+        <th>address</th><th>amount (sats)</th><th>when</th><th>shares</th>
+      </tr></thead><tbody>${hrows ||
+        '<tr><td colspan="7" class="muted">none yet</td></tr>'}</tbody></table>`;
+  } catch (e) {
+    document.getElementById('adminFound').innerHTML =
+      `<p class="muted">admin API unreachable: ${e.message}</p>`;
+  }
+}
+
+async function revealKey(id, btn){
+  if (!confirm('Reveal private key? This is audit-logged.')) return;
+  const r = await adminFetch(`/admin/found_keys/${id}/reveal`,
+                             { method: 'POST' });
+  if (r.privkey_hex) {
+    btn.outerHTML = `<code>${r.privkey_hex}</code>`;
+  } else {
+    alert('reveal failed: ' + (r.error || 'unknown'));
+  }
+}
+
+function doAuth(signup){
+  const email = document.getElementById('email').value.trim();
+  const pass = document.getElementById('pass').value;
+  document.getElementById('authErr').textContent = '';
+  (signup ? auth.createUserWithEmailAndPassword(email, pass)
+          : auth.signInWithEmailAndPassword(email, pass))
+    .catch(e => document.getElementById('authErr').textContent = e.message);
+}
+function doGoogle(){
+  document.getElementById('authErr').textContent = '';
+  auth.signInWithPopup(new firebase.auth.GoogleAuthProvider())
+    .catch(e => document.getElementById('authErr').textContent = e.message);
+}
+
+auth.onAuthStateChanged(async user => {
+  document.getElementById('authView').style.display = user ? 'none' : 'block';
+  document.getElementById('appView').style.display = user ? 'block' : 'none';
+  if (!user) return;
+  document.getElementById('who').textContent = user.email || user.uid;
+  document.getElementById('adminCard').style.display = 'none';
+  await loadAddresses(user);
+  loadBoards();
+  if (ADMIN_EMAILS.includes((user.email || '').toLowerCase())) {
+    loadAdmin();
+  }
+});
+
+async function loadAddresses(user){
+  const snap = await db.collection('users').doc(user.uid).get();
+  const addrs = snap.exists ? (snap.data().addresses || []) : [];
+  document.getElementById('addrList').innerHTML =
+    addrs.map(a => `<li>${a}</li>`).join('');
+}
+
+async function addAddress(){
+  const user = auth.currentUser;
+  const addr = document.getElementById('addr').value.trim();
+  if (!addr) return;
+  const ref = db.collection('users').doc(user.uid);
+  const snap = await ref.get();
+  const cur = snap.exists ? (snap.data().addresses || []) : [];
+  if (!cur.includes(addr)) {
+    await ref.set({ email: user.email || user.uid,
+                    addresses: [...cur, addr],
+                    created_at: firebase.firestore.FieldValue.serverTimestamp() },
+                  { merge: true });
+  }
+  document.getElementById('addr').value = '';
+  loadAddresses(user);
+}
+
+async function loadBoards(){
+  const myAddrs = new Set(
+    (await db.collection('users').doc(auth.currentUser.uid).get())
+      .data()?.addresses || []);
+  const snap = await db.collection('workers').get();
+  const rows = {kangaroo: [], scan: []};
+  snap.forEach(d => {
+    const w = d.data();
+    if (rows[w.pool]) rows[w.pool].push({addr: w.worker || d.id, ...w});
+  });
+  for (const pool of ['kangaroo','scan']) {
+    const rs = rows[pool];
+    const tot = rs.reduce((s,r)=>s+(r.units||0),0) || 1;
+    const label = pool === 'kangaroo' ? 'DPs' : 'keys scanned';
+    const html = rs.map((r,i)=>{
+      const mine = myAddrs.has(r.addr) ? ' <b>(you)</b>' : '';
+      return `<tr><td>${i+1}</td><td>${r.addr}${mine}</td>` +
+             `<td>${(r.units||0).toLocaleString()}</td>` +
+             `<td>${r.hits||0}</td>` +
+             `<td>${((r.units||0)/tot*100).toFixed(3)}%</td></tr>`;
+    }).join('');
+    document.getElementById(pool === 'kangaroo' ? 'boardK' : 'boardS')
+      .innerHTML = html || '<tr><td colspan="5" class="muted">no workers yet</td></tr>';
+  }
+}
+</script>
+</body>
+</html>
