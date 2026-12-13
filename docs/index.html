@@ -50,10 +50,9 @@
 cd collider
 # build per its README (CPU build is fine to start)
 
-./collider --pool <b>POOL_HOST</b>:17403 --worker <b>YOUR_BTC_ADDRESS</b></pre>
-  <p class="muted">Replace <code>POOL_HOST</code> with the pool address
-  (announced on the repo / Discord). Your worker id is a Bitcoin
-  address you control — that's where your share of any prize goes.</p>
+./collider --pool <b>4.tcp.ngrok.io:12046</b> --worker <b>YOUR_BTC_ADDRESS</b></pre>
+  <p class="muted">Your worker id is a Bitcoin address you control —
+  that's where your share of any prize goes.</p>
 </div>
 
 <h2>2 · Join the scan pool</h2>
@@ -64,11 +63,11 @@ cd q-SatoshiKiller
 pip install -r requirements.txt
 
 # CPU worker (~20k keys/s per process):
-python -m kpool.scanworker --pool <b>POOL_HOST</b>:17410 \
+python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt
 
 # GPU worker (OpenCL; ~9M keys/s on GTX 1050 Ti):
-python -m kpool.scanworker --pool <b>POOL_HOST</b>:17410 \
+python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b> \
     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt --gpu</pre>
   <p class="muted">Get <code>watchlist.txt</code> from the repo admin or
   build it: <code>python tools/build_watchlist.py -o watchlist.txt</code>.
@@ -102,9 +101,14 @@ python -m kpool.scanworker --pool <b>POOL_HOST</b>:17410 \
 <div class="card">
   <pre>pip install -r requirements.txt
 python -m kpool --puzzle 140 --port 17403 --scan-port 17410 --admin-port 8080
-# expose with a tunnel, e.g.:
-cloudflared tunnel --url tcp://localhost:17403</pre>
-  <p class="muted">Full runbook: <a href="../KPOOL.md">KPOOL.md</a> in the repo.</p>
+# expose raw TCP, e.g. ngrok (free) or cloudflared:
+ngrok tcp 17403
+ngrok tcp 17410</pre>
+  <p class="muted">Full runbook: <a href="../KPOOL.md">KPOOL.md</a> in
+  the repo. <b>Note:</b> the free ngrok endpoints above are ephemeral —
+  they change whenever the tunnels restart; check this page or the repo
+  for the current address. For a permanent address use a paid ngrok
+  domain or a named Cloudflare tunnel on your own domain.</p>
 </div>
 
 <p class="muted">kpool · ProfessorJ17 · MIT-style: use at your own risk,
