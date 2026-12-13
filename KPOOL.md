@@ -9,9 +9,12 @@ points, detects collisions, and recovers private keys — admin-only.
 ```powershell
 cd C:\pzlab\kpool
 $env:KPOOL_ADMIN_TOKEN = "<long random>"          # break-glass admin auth
-$env:KPOOL_ADMIN_EMAILS = "you@gmail.com"          # dashboard admin panel
+$env:KPOOL_ADMIN_EMAILS = "moddarkrevolt@gmail.com" # dashboard admin panel
 python -m kpool --puzzle 140 --port 17403 --scan-port 17410 --admin-port 8080
 ```
+
+**Admin:** `moddarkrevolt@gmail.com`
+Payout address: `bc1qld82gvx8jwxc8mxmr49wnucnsf0naykc6ykw32`
 
 Worker: `collider --pool <host>:17403 --worker <btc-address>`
 
