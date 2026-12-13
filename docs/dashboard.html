@@ -53,6 +53,13 @@
   <h2>kpool dashboard</h2>
   <p class="muted" id="who"></p>
   <div class="card">
+    <h3>Your profile</h3>
+    <input id="pname" placeholder="display name (must be unique)">
+    <input id="payout" placeholder="payout BTC address (must be unique)">
+    <button onclick="saveProfile()">Save profile</button>
+    <p class="muted" id="profMsg"></p>
+  </div>
+  <div class="card">
     <h3>Your mining addresses</h3>
     <input id="addr" placeholder="1YourBitcoinAddress...">
     <button onclick="addAddress()">Add address</button>
@@ -200,6 +207,7 @@ auth.onAuthStateChanged(async user => {
   document.getElementById('who').textContent = user.email || user.uid;
   document.getElementById('adminCard').style.display = 'none';
   await loadAddresses(user);
+  await loadProfile(user);
   loadBoards();
   if (ADMIN_EMAILS.includes((user.email || '').toLowerCase())) {
     loadAdmin();
@@ -208,9 +216,73 @@ auth.onAuthStateChanged(async user => {
 
 async function loadAddresses(user){
   const snap = await db.collection('users').doc(user.uid).get();
-  const addrs = snap.exists ? (snap.data().addresses || []) : [];
+  const d = snap.exists ? snap.data() : {};
+  const addrs = d.addresses || [];
   document.getElementById('addrList').innerHTML =
-    addrs.map(a => `<li>${a}</li>`).join('');
+    addrs.map(a => `<li>${a} <a href="#" onclick="removeAddress('${a}');return false" class="muted">[remove]</a></li>`).join('');
+}
+
+// ---- profile (name / payout address, globally unique) -------------------
+// Uniqueness is enforced by `claims` docs: id = "kind:value", created
+// once via .create() (fails if taken), owned via {uid}, deletable only
+// by the owner. The user doc stores the list of claim ids it holds.
+function claimId(kind, val){ return kind + ':' + val.trim().toLowerCase(); }
+
+async function loadProfile(user){
+  const snap = await db.collection('users').doc(user.uid).get();
+  const d = snap.exists ? snap.data() : {};
+  document.getElementById('pname').value = d.name || '';
+  document.getElementById('payout').value = d.payout_address || '';
+}
+
+async function saveProfile(){
+  const user = auth.currentUser;
+  const msg = document.getElementById('profMsg');
+  msg.textContent = '';
+  const name = document.getElementById('pname').value.trim();
+  const payout = document.getElementById('payout').value.trim();
+  if (name.length > 32) { msg.textContent = 'name too long (max 32)'; return; }
+  const ref = db.collection('users').doc(user.uid);
+  const snap = await ref.get();
+  const cur = snap.exists ? snap.data() : {};
+  const email = (user.email || '').toLowerCase();
+  const desired = new Set();
+  if (name)   desired.add(claimId('name', name));
+  if (email)  desired.add(claimId('email', email));
+  if (payout) desired.add(claimId('addr', payout));
+  // every mining address is also globally unique
+  for (const a of (cur.addresses || [])) desired.add(claimId('addr', a));
+  const oldClaims = new Set(cur.claims || []);
+  const claimsCol = db.collection('claims');
+  const created = [];
+  try {
+    for (const cid of desired) {
+      if (oldClaims.has(cid)) continue;   // already mine
+      await claimsCol.doc(cid).create({ uid: user.uid });
+      created.push(cid);
+    }
+  } catch (e) {
+    for (const cid of created)
+      await claimsCol.doc(cid).delete().catch(() => {});
+    msg.textContent = 'that name / email / address is already taken';
+    return;
+  }
+  for (const cid of oldClaims) {
+    if (!desired.has(cid)) {
+      try { await claimsCol.doc(cid).delete(); } catch (e) {}
+    }
+  }
+  await ref.set({
+    email: email || cur.email || user.uid,
+    name: name,
+    payout_address: payout,
+    addresses: cur.addresses || [],
+    claims: [...desired],
+    created_at: cur.created_at ||
+      firebase.firestore.FieldValue.serverTimestamp(),
+    updated_at: firebase.firestore.FieldValue.serverTimestamp()
+  }, { merge: true });
+  msg.textContent = 'saved';
 }
 
 async function addAddress(){
@@ -219,14 +291,51 @@ async function addAddress(){
   if (!addr) return;
   const ref = db.collection('users').doc(user.uid);
   const snap = await ref.get();
-  const cur = snap.exists ? (snap.data().addresses || []) : [];
-  if (!cur.includes(addr)) {
-    await ref.set({ email: user.email || user.uid,
-                    addresses: [...cur, addr],
-                    created_at: firebase.firestore.FieldValue.serverTimestamp() },
-                  { merge: true });
+  const cur = snap.exists ? snap.data() : {};
+  const curAddrs = cur.addresses || [];
+  if (curAddrs.includes(addr)) {
+    document.getElementById('addr').value = '';
+    return;
   }
+  // globally unique: claim addr:<address> first-come-first-served
+  const cid = claimId('addr', addr);
+  const oldClaims = new Set(cur.claims || []);
+  if (!oldClaims.has(cid)) {
+    try {
+      await db.collection('claims').doc(cid).create({ uid: user.uid });
+    } catch (e) {
+      alert('that BTC address is already registered to another user');
+      return;
+    }
+    oldClaims.add(cid);
+  }
+  await ref.set({
+    email: (user.email || '').toLowerCase() || cur.email || user.uid,
+    addresses: [...curAddrs, addr],
+    claims: [...oldClaims],
+    updated_at: firebase.firestore.FieldValue.serverTimestamp()
+  }, { merge: true });
   document.getElementById('addr').value = '';
+  loadAddresses(user);
+}
+
+async function removeAddress(addr){
+  const user = auth.currentUser;
+  if (!confirm('Remove ' + addr + ' from your mining addresses?')) return;
+  const ref = db.collection('users').doc(user.uid);
+  const snap = await ref.get();
+  const cur = snap.exists ? snap.data() : {};
+  const addrs = (cur.addresses || []).filter(a => a !== addr);
+  const claims = new Set(cur.claims || []);
+  const cid = claimId('addr', addr);
+  // release the claim unless the same address is still the payout addr
+  if ((cur.payout_address || '') !== addr) {
+    try { await db.collection('claims').doc(cid).delete(); } catch (e) {}
+    claims.delete(cid);
+  }
+  await ref.set({ addresses: addrs, claims: [...claims],
+    updated_at: firebase.firestore.FieldValue.serverTimestamp() },
+    { merge: true });
   loadAddresses(user);
 }
 

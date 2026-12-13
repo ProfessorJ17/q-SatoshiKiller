@@ -21,16 +21,38 @@ service cloud.firestore {
     // Legacy v1 collection (kangaroo solutions) -- same deny-all.
     match /solutions/{id}  { allow read, write: if false; }
 
+    // Uniqueness claims: doc id = "name:<value>" | "email:<value>" |
+    // "addr:<value>", data = {uid}. create() fails if the doc exists ->
+    // first claimant wins; only the owner may delete (e.g. on change).
+    // read is denied so claims can't be enumerated.
+    match /claims/{id} {
+      allow read: if false;
+      allow create: if request.auth != null
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.keys().hasOnly(['uid'])
+                    // email claims can only be made for your OWN login
+                    // email -- stops squatting on other people's emails
+                    && (!id.matches('email:*')
+                        || id == 'email:' + request.auth.token.email);
+      allow update: if false;
+      allow delete: if request.auth != null
+                    && resource.data.uid == request.auth.uid;
+    }
+
     // users/{uid}: read/write own doc only; whitelisted fields.
     match /users/{uid} {
       allow read: if request.auth != null && request.auth.uid == uid;
       allow create: if request.auth != null && request.auth.uid == uid
                     && request.resource.data.keys()
-                       .hasOnly(['email', 'addresses', 'created_at'])
+                       .hasOnly(['email', 'name', 'payout_address',
+                                 'addresses', 'claims',
+                                 'created_at', 'updated_at'])
                     && request.resource.data.email == request.auth.token.email;
       allow update: if request.auth != null && request.auth.uid == uid
                     && request.resource.data.diff(resource.data)
-                       .affectedKeys().hasOnly(['addresses', 'email'])
+                       .affectedKeys().hasOnly(['addresses', 'email',
+                                                'name', 'payout_address',
+                                                'claims', 'updated_at'])
                     && request.resource.data.email == resource.data.email;
       allow delete: if false;
     }
