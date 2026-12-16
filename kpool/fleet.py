@@ -28,25 +28,44 @@ PKG_ROOT = os.path.dirname(HERE)          # C:\pzlab\kpool
 WORKER = "bc1qld82gvx8jwxc8mxmr49wnucnsf0naykc6ykw32"
 SCAN_ADDR = ("127.0.0.1", 17410)
 
-# server source name -> (pattern kind, needs wordlist)
+# server source name -> (pattern kind, wordlist file or None)
+# pat-file-<name> sources map to kind "file" + keys-<name>.txt (see
+# kpool/import_keys.py); anything not listed falls back to stripping
+# "pat-" and taking the first dash segment as the kind.
 SOURCE_KINDS = {
-    "pat-mt32": ("mt32", False),
-    "pat-srand": ("srand", False),
-    "pat-hex": ("hex", False),
-    "pat-lcg": ("lcg", False),
-    "pat-xorshift": ("xorshift", False),
-    "pat-java": ("java", False),
-    "pat-glibc": ("glibc", False),
-    "pat-mwc": ("mwc", False),
-    "pat-pad32": ("pad32", False),
-    "pat-bip39weak": ("bip39weak", False),
-    "pat-bip39seq": ("bip39seq", False),
-    "pat-dev": ("dev", False),
-    "pat-bip39-mt32": ("bip39mt", False),
-    "pat-pass-rockyou": ("pass", True),
-    "pat-bip39pass-rockyou": ("bip39pass", True),
-    "pat-kdf-rockyou": ("kdf", True),
+    "pat-mt32": ("mt32", None),
+    "pat-srand": ("srand", None),
+    "pat-hex": ("hex", None),
+    "pat-lcg": ("lcg", None),
+    "pat-xorshift": ("xorshift", None),
+    "pat-java": ("java", None),
+    "pat-java64": ("java64", None),
+    "pat-glibc": ("glibc", None),
+    "pat-mwc": ("mwc", None),
+    "pat-pad32": ("pad32", None),
+    "pat-bip39weak": ("bip39weak", None),
+    "pat-bip39seq": ("bip39seq", None),
+    "pat-dev": ("dev", None),
+    "pat-bip39-mt32": ("bip39mt", None),
+    "pat-pass-rockyou": ("pass", "rockyou.txt"),
+    "pat-bip39pass-rockyou": ("bip39pass", "rockyou.txt"),
+    "pat-kdf-rockyou": ("kdf", "rockyou.txt"),
 }
+
+
+def source_spec(name: str):
+    """-> (kind, wordlist_path_or_None) or None if not a pat- source."""
+    if not name.startswith("pat-"):
+        return None
+    if name in SOURCE_KINDS:
+        return SOURCE_KINDS[name]
+    if name.startswith("pat-file-"):
+        return ("file", f"keys-{name[len('pat-file-'):]}.txt")
+    # generic fallback: pat-<kind> or pat-<kind>-<suffix>
+    kind = name[4:].split("-")[0]
+    if kind == "bip39" and name == "pat-bip39-mt32":
+        kind = "bip39mt"
+    return (kind, None)
 
 
 def read_phase():
@@ -74,7 +93,7 @@ def poke_server():
         pass
 
 
-def spawn(source: str, kind: str, wordlist: bool):
+def spawn(source: str, kind: str, wordlist):
     args = [sys.executable, "-u", "-m", "kpool.scanworker",
             "--pool", f"{SCAN_ADDR[0]}:{SCAN_ADDR[1]}",
             "--worker", WORKER,
@@ -83,7 +102,7 @@ def spawn(source: str, kind: str, wordlist: bool):
             "--watchlist", "watchlist.txt",
             "--workers", "1"]
     if wordlist:
-        args += ["--wordlist", "rockyou.txt"]
+        args += ["--wordlist", wordlist]
     return subprocess.Popen(args, cwd=PKG_ROOT,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
@@ -112,8 +131,9 @@ def main():
             kids = {}
             cur = phase
             print(f"[fleet] phase -> {phase or '(none)'}", flush=True)
-        if cur and cur in SOURCE_KINDS and cur.startswith("pat-"):
-            kind, wl = SOURCE_KINDS[cur]
+        spec = source_spec(cur)
+        if spec:
+            kind, wl = spec
             live = [p for p in kids.get(cur, []) if p.poll() is None]
             kids[cur] = live
             while len(live) < args.workers:

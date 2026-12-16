@@ -919,6 +919,96 @@ class DevKeysGen:
         return _priv_from_bytes(hashlib.sha256(w.encode()).digest())
 
 
+# ------------------------------------------------------------- file keys --
+# Exposed / leaked / hardcoded private keys ingested from a file: one
+# candidate per line (64-hex or decimal). index -> line number. Feed it
+# normalized deduped lists (see kpool/import_keys.py).
+
+
+class FileKeysGen:
+    """index -> privkey parsed from line `index` of the key file.
+
+    Lines may be 64-char hex (optional 0x) or decimal; blank lines and
+    #-comments are skipped at load so indices stay dense."""
+    kind = "file"
+
+    def __init__(self, path: str):
+        self.path = path
+        self._keys = None
+
+    def _load(self):
+        if self._keys is not None:
+            return
+        keys = []
+        seen = set()
+        with open(self.path, "r", encoding="utf-8",
+                  errors="replace") as f:
+            for line in f:
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                try:
+                    if s.lower().startswith("0x"):
+                        k = int(s, 16)
+                    elif all(c in "0123456789abcdefABCDEF"
+                             for c in s) and len(s) == 64:
+                        k = int(s, 16)
+                    else:
+                        k = int(s, 10)
+                except ValueError:
+                    continue
+                if 1 <= k < N and k not in seen:
+                    seen.add(k)
+                    keys.append(k)
+        self._keys = keys
+
+    def space(self):
+        self._load()
+        return len(self._keys)
+
+    def candidate(self, i):
+        self._load()
+        i = int(i)
+        if not self._keys:
+            return None
+        return self._keys[i % len(self._keys)]
+
+
+# ------------------------------------------------------------- java64 -----
+# java.util.Random seeded with a full 64-bit value -- the real shape of
+# System.currentTimeMillis() seeds (epoch ms ~1.7e12, exceeds 32 bits so
+# pat-java's seed space can't reach it). Window-bounded like SrandGen;
+# narrow the window with --t0/--t1 (epoch MILLISECONDS) once the creation
+# time is approximately known.
+
+
+class JavaMsGen:
+    """index -> (epoch-ms seed, packing) -> privkey.
+
+    Space = (T1-T0) ms x 2 packings. Defaults span 2010-01-01 ..
+    2026-01-01 (~5e14 ms) -- only practical with a narrowed window."""
+    kind = "java64"
+    T0 = 1262304000000    # 2010-01-01T00:00:00Z
+    T1 = 1767225600000    # 2026-01-01T00:00:00Z
+    PACKS = 2
+
+    def space(self):
+        return (self.T1 - self.T0) * self.PACKS
+
+    def candidate(self, i):
+        i = int(i)
+        pack = i % self.PACKS
+        ms = self.T0 + i // self.PACKS
+        outs = _java_stream(ms, 8)
+        if pack == 0:
+            b = b"".join((o & 0xFFFFFFFF).to_bytes(4, "little")
+                         for o in outs)
+        else:
+            b = b"".join((o & 0xFFFFFFFF).to_bytes(4, "big")
+                         for o in outs)
+        return _priv_from_bytes(bytes(b[:32]))
+
+
 # ------------------------------------------------------------- registry ----
 
 def build_generator(spec: dict):
@@ -966,6 +1056,15 @@ def build_generator(spec: dict):
         return KdfWeakGen(spec["wordlist"])
     if kind == "dev":
         return DevKeysGen()
+    if kind == "file":
+        return FileKeysGen(spec["wordlist"])
+    if kind == "java64":
+        g = JavaMsGen()
+        if "t0" in spec:
+            g.T0 = int(spec["t0"])
+        if "t1" in spec:
+            g.T1 = int(spec["t1"])
+        return g
     raise ValueError(f"unknown pattern kind {kind!r}")
 
 
@@ -973,4 +1072,4 @@ def build_generator(spec: dict):
 DEFAULT_PATTERN_KINDS = ("mt32", "srand", "hex", "bip39mt",
                          "lcg", "xorshift", "java", "glibc", "bip39weak",
                          "mwc", "pad32", "bip39seq", "bip39pass", "kdf",
-                         "dev")
+                         "dev", "file", "java64")

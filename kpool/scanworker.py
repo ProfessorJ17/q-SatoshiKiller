@@ -462,7 +462,7 @@ def main():
                     choices=["mt32", "srand", "hex", "pass", "bip39mt",
                              "lcg", "xorshift", "java", "glibc",
                              "bip39weak", "mwc", "pad32", "bip39seq",
-                             "bip39pass", "kdf", "dev"],
+                             "bip39pass", "kdf", "dev", "file", "java64"],
                     help="low-entropy generator mode (seedscan)")
     ap.add_argument("--wordlist", default=None,
                     help="passphrase wordlist file (required for --pattern pass)")
@@ -484,7 +484,7 @@ def main():
     pattern_spec = None
     if args.pattern:
         pattern_spec = {"kind": args.pattern}
-        if args.pattern in ("pass", "bip39pass", "kdf"):
+        if args.pattern in ("pass", "bip39pass", "kdf", "file"):
             if not args.wordlist:
                 ap.error(f"--pattern {args.pattern} requires "
                          "--wordlist FILE")
@@ -494,7 +494,7 @@ def main():
         if args.t1 is not None:
             pattern_spec["t1"] = args.t1
         if not args.source:
-            if args.pattern in ("pass", "bip39pass", "kdf"):
+            if args.pattern in ("pass", "bip39pass", "kdf", "file"):
                 base = os.path.splitext(os.path.basename(args.wordlist))[0]
                 args.source = f"pat-{args.pattern}-{base}"
             else:

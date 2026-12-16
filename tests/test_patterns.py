@@ -244,6 +244,24 @@ def test_wordlist_gens(tmp_path):
     assert 1 <= bp.candidate(0) < N
 
 
+def test_filekeys_and_java64(tmp_path):
+    kf = tmp_path / "keys.txt"
+    kf.write_text("# comment\n"
+                  "0000000000000000000000000000000000000000000000000000000000000001\n"
+                  "0x2\n3\nnotakey\n"
+                  "0000000000000000000000000000000000000000000000000000000000000001\n")
+    g = build_generator({"kind": "file", "wordlist": str(kf)})
+    assert g.space() == 3           # deduped: 1 appears twice
+    assert g.candidate(0) == 1 and g.candidate(1) == 2 \
+        and g.candidate(2) == 3
+    j = build_generator({"kind": "java64",
+                         "t0": 1700000000000, "t1": 1700000001000})
+    assert j.space() == 2000
+    for i in (0, 1, 1999):
+        assert 1 <= j.candidate(i) < N
+    assert j.candidate(7) == j.candidate(7)
+
+
 def test_registry_includes_new_pattern_sources():
     reg = SourceRegistry()
     for name in ("pat-lcg", "pat-xorshift", "pat-java", "pat-glibc",

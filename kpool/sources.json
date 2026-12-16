@@ -10,5 +10,9 @@
   "pat-kdf-rockyou": {
     "url": "internal:rockyou-13924930xkdf6",
     "ranges": [["0", "83549580"]]
+  },
+  "pat-java64": {
+    "url": "internal:java-random-ms-2010-2026",
+    "ranges": [["0", "1009843200000"]]
   }
 }}
