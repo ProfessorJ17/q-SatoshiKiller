@@ -171,6 +171,93 @@ def test_mt32_variants_cover_seeds():
     assert g.candidate(5 * 7) == _priv_from_bytes(_mt_bytes(7))
 
 
+def test_lcg_space_determinism_range():
+    g = build_generator({"kind": "lcg"})
+    assert g.space() == (1 << 32) * 4 * 2
+    for i in (0, 1, g.space() // 2, g.space() - 1):
+        k = g.candidate(i)
+        assert 1 <= k < N
+    assert g.candidate(99) == g.candidate(99)
+
+
+def test_xorshift_space_determinism_range():
+    g = build_generator({"kind": "xorshift"})
+    assert g.space() == (1 << 32) * 2 * 4
+    for i in (0, 1, g.space() // 2, g.space() - 1):
+        assert 1 <= g.candidate(i) < N
+    assert g.candidate(77) == g.candidate(77)
+    # different packings of the same seed differ
+    assert g.candidate(0) != g.candidate(1)
+
+
+def test_java_space_determinism_range():
+    g = build_generator({"kind": "java"})
+    assert g.space() == (1 << 32) * 2
+    for i in (0, 1, g.space() // 2, g.space() - 1):
+        assert 1 <= g.candidate(i) < N
+    assert g.candidate(55) == g.candidate(55)
+
+
+def test_glibc_space_determinism_range():
+    g = build_generator({"kind": "glibc"})
+    expected = (g.T1 - g.T0) * g.NEXTR
+    assert g.space() == expected
+    for i in (0, 1, g.space() // 2, g.space() - 1):
+        assert 1 <= g.candidate(i) < N
+    assert g.candidate(33) == g.candidate(33)
+
+
+def test_bip39weak_space_determinism_range():
+    g = build_generator({"kind": "bip39weak"})
+    assert g.space() > 100000
+    for i in (0, 1, g.space() // 2, g.space() - 1):
+        assert 1 <= g.candidate(i) < N
+    assert g.candidate(12) == g.candidate(12)
+
+
+def test_mwc_pad32_bip39seq_dev_spaces():
+    for kind, mult in (("mwc", (1 << 32) * 2 * 2),
+                       ("pad32", (1 << 32) * 8),
+                       ("dev", None)):
+        g = build_generator({"kind": kind})
+        if mult:
+            assert g.space() == mult
+        for i in (0, 1, g.space() - 1):
+            assert 1 <= g.candidate(i) < N
+        assert g.candidate(3) == g.candidate(3)
+    g = build_generator({"kind": "bip39seq"})
+    assert g.space() > 1000
+    assert 1 <= g.candidate(0) < N
+
+
+def test_wordlist_gens(tmp_path):
+    wl = tmp_path / "w.txt"
+    wl.write_text("alpha\nbeta\ngamma\n")
+    from kpool.patterns import (Bip39PassGen, KdfWeakGen,
+                                _bip39pass_mnemonics)
+    bp = Bip39PassGen(str(wl))
+    assert bp.space() == 4 * 3 * 2
+    k = build_generator({"kind": "kdf", "wordlist": str(wl)})
+    assert k.space() == 3 * 6
+    for i in (0, 5, k.space() - 1):
+        assert 1 <= k.candidate(i) < N
+    assert 1 <= bp.candidate(0) < N
+
+
+def test_registry_includes_new_pattern_sources():
+    reg = SourceRegistry()
+    for name in ("pat-lcg", "pat-xorshift", "pat-java", "pat-glibc",
+                 "pat-bip39weak", "pat-mwc", "pat-pad32", "pat-bip39seq",
+                 "pat-dev"):
+        assert name in reg.names()
+    from kpool.patterns import (Bip39WeakGen, GlibcGen, JavaGen, Lcg32Gen,
+                                XorShiftGen)
+    for name, gen in (("pat-lcg", Lcg32Gen()), ("pat-xorshift", XorShiftGen()),
+                      ("pat-java", JavaGen()), ("pat-glibc", GlibcGen()),
+                      ("pat-bip39weak", Bip39WeakGen())):
+        assert reg.total_keys(name) == gen.space()
+
+
 def test_registry_has_pattern_defaults():
     reg = SourceRegistry()
     for name in ("pat-mt32", "pat-srand", "pat-hex", "pat-bip39-mt32",

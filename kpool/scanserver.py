@@ -189,12 +189,13 @@ class ScanPoolServer:
 
     # -- phase management -------------------------------------------------------
 
-    @staticmethod
-    def _sort_key(name: str):
-        # pz-<n> sorts numerically; everything else lexically after
+    def _sort_key(self, name: str):
+        # pz-<n> sorts numerically (pool 3); everything else sorts by
+        # ascending space size so phases burn through quick sources
+        # first, ties broken by name for determinism.
         if name.startswith("pz-") and name[3:].isdigit():
-            return (0, int(name[3:]))
-        return (1, name)
+            return (0, int(name[3:]), name)
+        return (1, self.sources.total_keys(name), name)
 
     def _enabled_ordered(self):
         return sorted((n for n in self.sources.names()

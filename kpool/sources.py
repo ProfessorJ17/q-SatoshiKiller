@@ -43,7 +43,9 @@ def _pattern_defaults() -> dict:
     NOT built in -- the space depends on the wordlist; register e.g.
     "pat-pass-rockyou" in sources.json with range [0, words x mutations).
     """
-    from .patterns import (Bip39MtGen, HexPatGen, Mt32Gen, SrandGen)
+    from .patterns import (Bip39MtGen, Bip39SeqGen, Bip39WeakGen, DevKeysGen,
+                           GlibcGen, HexPatGen, JavaGen, Lcg32Gen, MwcGen,
+                           Mt32Gen, Pad32Gen, SrandGen, XorShiftGen)
     return {
         "pat-mt32": {
             "url": "internal:mt19937-32bit-seed",
@@ -60,6 +62,42 @@ def _pattern_defaults() -> dict:
         "pat-bip39-mt32": {
             "url": "internal:trustwallet-bip39-mt32",
             "ranges": [["0", str(Bip39MtGen().space())]],
+        },
+        "pat-lcg": {
+            "url": "internal:lcg-32bit-seeds-4variants",
+            "ranges": [["0", str(Lcg32Gen().space())]],
+        },
+        "pat-xorshift": {
+            "url": "internal:xorshift-32-64-32bit-seeds",
+            "ranges": [["0", str(XorShiftGen().space())]],
+        },
+        "pat-java": {
+            "url": "internal:java-util-random-32bit-seeds",
+            "ranges": [["0", str(JavaGen().space())]],
+        },
+        "pat-glibc": {
+            "url": "internal:glibc-random-type3-time-2009-2026",
+            "ranges": [["0", str(GlibcGen().space())]],
+        },
+        "pat-bip39weak": {
+            "url": "internal:bip39-patterned-entropy",
+            "ranges": [["0", str(Bip39WeakGen().space())]],
+        },
+        "pat-mwc": {
+            "url": "internal:mwc1616-old-js-math-random",
+            "ranges": [["0", str(MwcGen().space())]],
+        },
+        "pat-pad32": {
+            "url": "internal:padded-truncated-32bit-patterns",
+            "ranges": [["0", str(Pad32Gen().space())]],
+        },
+        "pat-bip39seq": {
+            "url": "internal:bip39-sequential-entropy",
+            "ranges": [["0", str(Bip39SeqGen().space())]],
+        },
+        "pat-dev": {
+            "url": "internal:hardcoded-dev-test-keys",
+            "ranges": [["0", str(DevKeysGen().space())]],
         },
     }
 

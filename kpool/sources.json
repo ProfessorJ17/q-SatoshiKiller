@@ -1,0 +1,14 @@
+{"sources": {
+  "pat-pass-rockyou": {
+    "url": "internal:rockyou-13924930x61",
+    "ranges": [["0", "849420730"]]
+  },
+  "pat-bip39pass-rockyou": {
+    "url": "internal:rockyou-13924930xbip39pass",
+    "ranges": [["0", "111399440"]]
+  },
+  "pat-kdf-rockyou": {
+    "url": "internal:rockyou-13924930xkdf6",
+    "ranges": [["0", "83549580"]]
+  }
+}}
