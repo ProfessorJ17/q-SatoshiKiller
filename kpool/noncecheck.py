@@ -297,6 +297,31 @@ def extract_sigs(tx: dict, get_prev):
     return out
 
 
+def tx_sig_records(tx: dict, get_prev, addr: str = ""):
+    """extract_sigs + sighash -> wire-ready records (hex fields).
+
+    Shared by the standalone analyzer and noncepool workers. Each record:
+    {pubkey, r, s, z, txid, vin, addr} -- r/s/z hex, z '' when the
+    sighash type isn't SIGHASH_ALL."""
+    out = []
+    for r in extract_sigs(tx, get_prev):
+        if "pubkey" not in r:
+            continue
+        if r["hashtype"] != 1:
+            z = None
+        elif r.get("segwit"):
+            z = bip143_sighash(tx, r["vin_idx"], r["scriptcode"],
+                               r["amount"])
+        else:
+            z = legacy_sighash(tx, r["vin_idx"], r["scriptcode"])
+        out.append({
+            "pubkey": r["pubkey"],
+            "r": f"{r['r']:064x}", "s": f"{r['s']:064x}",
+            "z": f"{z:064x}" if z is not None else "",
+            "txid": r["txid"], "vin": r["vin_idx"], "addr": addr})
+    return out
+
+
 # ------------------------------------------------------------- recovery ---
 
 def recover_privkey(sigs):

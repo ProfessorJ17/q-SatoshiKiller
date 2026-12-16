@@ -1,0 +1,8 @@
+{
+ "sources": {
+  "nonce-puzzle":   {"file": "puzzle_addresses.json", "json": "values"},
+  "nonce-rich1000": {"file": "rich1000_addrs.txt"},
+  "nonce-rich5000": {"file": "rich5000_addrs.txt"},
+  "nonce-rich10000":{"file": "rich10000_addrs.txt"}
+ }
+}

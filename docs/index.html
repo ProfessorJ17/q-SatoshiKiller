@@ -104,7 +104,23 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
   only pool with a real algorithmic shortcut.</p>
 </div>
 
-<h2>4 · Dashboard &amp; leaderboard</h2>
+<h2>4 · Nonce pool (ECDSA signature reuse)</h2>
+<div class="card">
+  <p>Workers pull transaction histories for target address lists
+  (rich-list dumps, puzzle addresses), extract every
+  <code>(pubkey, r, s, sighash)</code> signature, and the server flags
+  <b>duplicate <code>r</code> values</b> — reused signing nonces let it
+  recover the private key algebraically. No watchlist or GPU needed;
+  it's network/API-bound:</p>
+  <pre>python -m kpool.nonceworker --pool <b>HOST:PORT</b> \
+    --worker <b>YOUR_BTC_ADDRESS</b></pre>
+  <p class="muted">Honest odds: the easy k-reuse bugs (Android
+  SecureRandom 2013, blockchain-bandit 2019–20) were already swept.
+  Modern wallets use RFC6979 deterministic nonces — this is a
+  low-probability sweep, but a hit pays the full key.</p>
+</div>
+
+<h2>5 · Dashboard &amp; leaderboard</h2>
 <div class="card">
   <p>Sign in with Google or email to see per-pool contribution %.
   Private keys are <b>never</b> visible to users — admin-only.</p>
@@ -121,6 +137,8 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
         <td>workers active since the previous hit split the prize
             ∝ their DPs in that period</td></tr>
     <tr><td>Scan / puzzle sweep</td><td>keys scanned</td>
+        <td>same rule, per hit, per pool</td></tr>
+    <tr><td>Nonce</td><td>addresses scanned</td>
         <td>same rule, per hit, per pool</td></tr>
   </table>
   <p class="muted">Period counters reset on every hit — if you join

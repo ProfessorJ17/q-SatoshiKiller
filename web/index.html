@@ -82,14 +82,16 @@
   </div>
   <div class="card">
     <h3>Run a worker</h3>
-    <p class="muted">Three pools, one payout address. Ask the pool admin
+    <p class="muted">Four pools, one payout address. Ask the pool admin
     for the current TCP endpoints (they change when tunnels restart).</p>
     <p><span class="pooltag">kangaroo</span> GPU solver (collider) —
       brute-forces puzzle private keys by kangaroo jumps.
       <span class="pooltag">scan</span> CPU weak-key sweep — tries
       low-entropy seeds &amp; patterns against the watchlist.
       <span class="pooltag">puzzle</span> sequential range scan over
-      unsolved address-only puzzles.</p>
+      unsolved address-only puzzles.
+      <span class="pooltag">nonce</span> signature analyzer — pulls
+      address tx-histories and detects ECDSA nonce reuse (same r).</p>
     <p class="muted">Setup: clone the repo, then
       <code>pip install coincurve numpy</code> (Python 3.10+).</p>
     <pre class="cmd"># scan pool (weak-key patterns)
@@ -101,7 +103,10 @@ python -m kpool.scanworker --pool &lt;HOST:PORT&gt; --worker &lt;YOUR_BTC_ADDR&g
     --source pz-71 --watchlist watchlist.txt
 
 # kangaroo pool (needs the collider client)
-collider --pool &lt;HOST:PORT&gt; --worker &lt;YOUR_BTC_ADDR&gt; --puzzle 140</pre>
+collider --pool &lt;HOST:PORT&gt; --worker &lt;YOUR_BTC_ADDR&gt; --puzzle 140
+
+# nonce pool (signature / nonce-reuse analysis, no watchlist needed)
+python -m kpool.nonceworker --pool &lt;HOST:PORT&gt; --worker &lt;YOUR_BTC_ADDR&gt;</pre>
     <p class="muted">Credits are proportional to keys scanned / DPs
     accepted. On every hit the reward is split among workers active
     since the previous hit.</p>
@@ -204,8 +209,8 @@ function ctlHtml(pool){
       `</details>`;
   }
 
-  if (pool === 'scan') {
-    const items = Object.entries(c.scan || {});
+  if (pool === 'scan' || pool === 'nonce') {
+    const items = Object.entries(c[pool] || {});
     if (!items.length) return '';
     const on = items.filter(([, e]) => e).length;
     const allOn = on === items.length;
@@ -213,20 +218,20 @@ function ctlHtml(pool){
       `<div class="ctlrow" data-name="${n}">` +
       `<label style="font-weight:normal">` +
       `<input type="checkbox" ${e ? 'checked' : ''} ` +
-      `onchange="toggleCtl('scan','${n}',this.checked)"> ` +
+      `onchange="toggleCtl('${pool}','${n}',this.checked)"> ` +
       `${n}</label></div>`).join('');
     return m + `<br><span class="muted">pool:</span> ` +
-      `<select onchange="setAllCtl('scan',this.value==='on')">` +
+      `<select onchange="setAllCtl('${pool}',this.value==='on')">` +
       `<option value="off" ${allOn ? '' : 'selected'}>stopped</option>` +
       `<option value="on" ${allOn ? 'selected' : ''}>running</option>` +
       `</select> ` +
       `<details class="ctl"><summary>sources ` +
       `(${on}/${items.length} on)</summary>` +
-      `<button onclick="setAllCtl('scan',true)">all on</button> ` +
-      `<button onclick="setAllCtl('scan',false)">all off</button> ` +
-      `<input placeholder="filter" oninput="filterCtl(this,'scan')" ` +
+      `<button onclick="setAllCtl('${pool}',true)">all on</button> ` +
+      `<button onclick="setAllCtl('${pool}',false)">all off</button> ` +
+      `<input placeholder="filter" oninput="filterCtl(this,'${pool}')" ` +
       `style="width:9rem;display:inline-block">` +
-      `<div id="ctl-scan" style="max-height:12rem;overflow-y:auto;` +
+      `<div id="ctl-${pool}" style="max-height:12rem;overflow-y:auto;` +
       `margin-top:.4rem">${rows}</div></details>`;
   }
 
@@ -538,6 +543,7 @@ const POOLS = [
   ['kangaroo',     'Kangaroo pool — puzzles #140–#160'],
   ['scan',         'Scan pool — weak-key sources'],
   ['puzzle',       'Puzzle sweep — address-only puzzles'],
+  ['nonce',        'Nonce pool — ECDSA k-reuse signatures'],
 ];
 // leaderboard sub-pools merged into the single kangaroo card
 const KANG_SUBS = ['kangaroo-140', 'kangaroo-145', 'kangaroo-150',
@@ -579,7 +585,9 @@ async function loadBoards(){
     const rs = Object.values(byAddr)
       .sort((a, b) => b.units - a.units);
     const tot = rs.reduce((s,r)=>s+(r.units||0),0) || 1;
-    const col = pool.startsWith('kangaroo') ? 'DPs' : 'keys scanned';
+    const col = pool === 'kangaroo' ? 'DPs'
+              : pool === 'nonce' ? 'addrs scanned'
+              : 'keys scanned';
     const subLabel = sp => sp === 'kangaroo' ? 'legacy' :
       '#' + sp.split('-')[1];
     const rows = rs.map((r,i)=>{

@@ -14,6 +14,7 @@ from .admin import AdminAPI
 from .monitor import BalanceMonitor
 from .sources import SourceRegistry
 from .scanserver import ScanPoolServer
+from .noncepool import NoncePoolServer, NonceSources
 from .controls import Controls
 
 
@@ -105,6 +106,18 @@ async def amain(args):
                                        pool_name="puzzle",
                                        controls=controls)
 
+    # -- nonce pool (ECDSA k-reuse signature analysis) ---------------------------
+    nonce_server = None
+    nonce_sources = None
+    if args.nonce_port:
+        nonce_sources = NonceSources(args.nonce_sources_file
+                                     or "nonce_sources.json")
+        nonce_server = NoncePoolServer(ledger, nonce_sources,
+                                       unit_addrs=args.nonce_unit,
+                                       on_hit=_on_scan_hit,
+                                       pool_name="nonce",
+                                       controls=controls)
+
     await server.start(args.host, args.port,
                        tls_cert=args.tls_cert, tls_key=args.tls_key)
     print(f"[kpool] kangaroo pools #{','.join(map(str, pools))} "
@@ -119,6 +132,8 @@ async def amain(args):
                      if scan_sources else {}),
             "puzzle": ({n: True for n in puzzle_sources.names()}
                        if puzzle_sources else {}),
+            "nonce": ({n: True for n in nonce_sources.names()}
+                      if nonce_sources else {}),
         }
 
     admin = AdminAPI(dpstore, ledger, host=args.admin_host,
@@ -144,6 +159,12 @@ async def amain(args):
                 if addr:
                     monitor.add(f"found:{fid}", addr)
         watch_found()
+
+    if args.nonce_port:
+        nsrv = await nonce_server.start(args.host, args.nonce_port)
+        servers.append(nsrv)
+        print(f"[kpool] nonce pool on {args.host}:{args.nonce_port} "
+              f"({len(nonce_sources.names())} address sources)")
 
     async with servers[0]:
         if len(servers) > 1:
@@ -177,6 +198,12 @@ def main():
                     help="keys per scan assignment unit")
     ap.add_argument("--sources-file", default=None,
                     help="JSON file with extra scan sources")
+    ap.add_argument("--nonce-port", type=int, default=0,
+                    help="enable nonce-reuse pool on this port (0=off)")
+    ap.add_argument("--nonce-unit", type=int, default=25,
+                    help="addresses per nonce assignment unit")
+    ap.add_argument("--nonce-sources-file", default=None,
+                    help="JSON file with nonce pool address sources")
     ap.add_argument("--controls-file", default=None,
                     help="JSON file for pool on/off toggles "
                          "(default controls.json)")

@@ -48,9 +48,15 @@ CREATE TABLE IF NOT EXISTS scanned_ranges(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source TEXT, start_k TEXT, end_k TEXT,   -- decimal strings, [start,end)
     worker TEXT, ts REAL);
+CREATE TABLE IF NOT EXISTS nonce_sigs(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pubkey TEXT NOT NULL, r TEXT NOT NULL, s TEXT NOT NULL, z TEXT,
+    txid TEXT, vin INTEGER, addr TEXT, worker TEXT, ts REAL,
+    UNIQUE(pubkey, r, s, txid, vin));
+CREATE INDEX IF NOT EXISTS idx_nonce_pub_r ON nonce_sigs(pubkey, r);
 """
 
-POOLS = ("kangaroo", "scan")
+POOLS = ("kangaroo", "scan", "puzzle", "nonce")
 
 
 class SqliteLedger:
@@ -250,6 +256,40 @@ class SqliteLedger:
                 (source, str(start_k), str(end_k), worker, time.time()))
             self._db.commit()
 
+    # -- nonce pool: collected signature records -------------------------------
+
+    def add_nonce_sigs(self, records):
+        """Insert signature records; returns count actually inserted
+        (duplicates are ignored via the UNIQUE constraint)."""
+        now = time.time()
+        inserted = 0
+        with self._lock:
+            for rec in records:
+                cur = self._db.execute(
+                    "INSERT OR IGNORE INTO nonce_sigs"
+                    "(pubkey,r,s,z,txid,vin,addr,worker,ts)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)",
+                    (rec.get("pubkey", ""), rec.get("r", ""),
+                     rec.get("s", ""), rec.get("z", ""),
+                     rec.get("txid", ""), rec.get("vin"),
+                     rec.get("addr", ""), rec.get("worker", ""), now))
+                inserted += cur.rowcount
+            self._db.commit()
+        return inserted
+
+    def nonce_group(self, pubkey: str, r: str):
+        """All stored sig records sharing (pubkey, r) -- dup-r candidates."""
+        with self._lock:
+            return self._db.execute(
+                "SELECT pubkey,r,s,z,txid,vin,addr,worker FROM nonce_sigs"
+                " WHERE pubkey=? AND r=? ORDER BY id",
+                (pubkey, r)).fetchall()
+
+    def nonce_sig_total(self) -> int:
+        with self._lock:
+            return self._db.execute(
+                "SELECT COUNT(*) FROM nonce_sigs").fetchone()[0]
+
 
 class FirestoreLedger:
     """Firestore-backed ledger (optional). Mirrors SqliteLedger semantics.
@@ -404,6 +444,17 @@ class FirestoreLedger:
         self._fs.collection("scanned_ranges").document().set(
             {"source": source, "start_k": str(start_k), "end_k": str(end_k),
              "worker": worker, "ts": time.time()})
+
+    # -- nonce pool stubs (firestore backend: sig store not implemented) ----
+
+    def add_nonce_sigs(self, records):
+        return 0
+
+    def nonce_group(self, pubkey, r):
+        return []
+
+    def nonce_sig_total(self):
+        return 0
 
 
 def gcf_increment(n):
