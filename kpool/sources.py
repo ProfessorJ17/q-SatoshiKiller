@@ -48,7 +48,8 @@ def _pattern_defaults() -> dict:
                            HexPatGen, JavaGen, KbWalkGen, Lcg32Gen,
                            Lcg64Gen, MnemonicGen, Mt32Gen, Mt64Gen, MwcGen,
                            Pad32Gen, PcgGen, PinGen,
-                           RubyGen, SrandGen, SplitMixGen, XorShiftGen)
+                           RubyGen, SrandGen, SplitMixGen, XorShiftGen,
+                           V8XsGen, PhpMtGen, PyRandGen, PhraseGen)
     return {
         "pat-mt32": {
             "url": "internal:mt19937-32bit-seed",
@@ -145,6 +146,22 @@ def _pattern_defaults() -> dict:
         "pat-dates": {
             "url": "internal:calendar-date-sha256",
             "ranges": [["0", str(DatesGen().space())]],
+        },
+        "pat-v8xs": {
+            "url": "internal:v8-xorshift128plus-math-random",
+            "ranges": [["0", str(V8XsGen().space())]],
+        },
+        "pat-phpmt": {
+            "url": "internal:php-mt-rand-31bit",
+            "ranges": [["0", str(PhpMtGen().space())]],
+        },
+        "pat-pyrand": {
+            "url": "internal:python-random-seed-str",
+            "ranges": [["0", str(PyRandGen().space())]],
+        },
+        "pat-phrases": {
+            "url": "internal:multiword-phrase-brainwallet-sha256",
+            "ranges": [["0", str(PhraseGen().space())]],
         },
     }
 

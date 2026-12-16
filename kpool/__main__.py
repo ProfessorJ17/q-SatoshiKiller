@@ -106,6 +106,14 @@ async def amain(args):
                                        on_hit=_on_scan_hit,
                                        pool_name="puzzle",
                                        controls=controls)
+        # deterministic per-source start offsets: pz-* ranges are huge
+        # and every public sweeper starts at the bottom -- a hashed
+        # start decorrelates our frontier. Coverage tracking is
+        # unaffected (scanned_ranges records exact [start,end) units).
+        import hashlib as _hl
+        for _n in puzzle_sources.names():
+            puzzle_server._cursors[_n] = int(
+                _hl.sha256(_n.encode()).hexdigest()[:16], 16)
 
     # -- nonce pool (ECDSA k-reuse signature analysis) ---------------------------
     nonce_server = None

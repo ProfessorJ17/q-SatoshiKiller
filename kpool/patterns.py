@@ -320,7 +320,8 @@ class Bip39MtGen:
     matches). Space = 2^32 x MT_VARIANTS x 2 paths."""
     kind = "bip39mt"
     ENT = 16                      # 128-bit entropy -> 12 words
-    PATHS = ("m/44'/0'/0'/0/0", "m/84'/0'/0'/0/0")
+    PATHS = ("m/44'/0'/0'/0/0", "m/49'/0'/0'/0/0",
+             "m/84'/0'/0'/0/0", "m/86'/0'/0'/0/0")
 
     def space(self):
         return (1 << 32) * MT_VARIANTS * len(self.PATHS)
@@ -592,7 +593,8 @@ class Bip39WeakGen:
 
     Space = len(patterned entropies) x len(PATHS)."""
     kind = "bip39weak"
-    PATHS = ("m/84'/0'/0'/0/0", "m/44'/0'/0'/0/0")
+    PATHS = ("m/84'/0'/0'/0/0", "m/49'/0'/0'/0/0",
+             "m/44'/0'/0'/0/0", "m/86'/0'/0'/0/0")
 
     def space(self):
         global _WEAK_ENT
@@ -727,7 +729,8 @@ _SEQ_ENT = None
 class Bip39SeqGen:
     """index -> (entropy pattern, path) -> privkey. Tiny space."""
     kind = "bip39seq"
-    PATHS = ("m/84'/0'/0'/0/0", "m/44'/0'/0'/0/0")
+    PATHS = ("m/84'/0'/0'/0/0", "m/49'/0'/0'/0/0",
+             "m/44'/0'/0'/0/0", "m/86'/0'/0'/0/0")
 
     def space(self):
         global _SEQ_ENT
@@ -788,7 +791,8 @@ class Bip39PassGen:
 
     Space = len(MNEMONICS) x wordlist_lines x len(PATHS)."""
     kind = "bip39pass"
-    PATHS = ("m/84'/0'/0'/0/0", "m/44'/0'/0'/0/0")
+    PATHS = ("m/84'/0'/0'/0/0", "m/49'/0'/0'/0/0",
+             "m/44'/0'/0'/0/0", "m/86'/0'/0'/0/0")
 
     def __init__(self, wordlist: str):
         self.path = wordlist
@@ -1621,6 +1625,245 @@ class DatesGen:
 
 # ------------------------------------------------------------- registry ----
 
+# ---------------------------------------------------- v8 / js rng -------
+# V8 Math.random() = xorshift128+ on a 64-bit state pair. Real V8 seeds it
+# from MurmurHash3 of platform entropy, but the exploitable keyspace is
+# small seeds -> deterministic state. Common in JS brainwallet/vanity
+# generators that did `Math.random()` bytes -> privkey.
+
+def _splitmix64_next(x: int):
+    x = (x + 0x9E3779B97F4A7C15) & _XS64_MASK
+    z = x
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _XS64_MASK
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _XS64_MASK
+    return x, (z ^ (z >> 31)) & _XS64_MASK
+
+
+def _xs128p_stream(seed: int, nout: int):
+    """xorshift128+ (V8 Math.random core) on a splitmix-seeded state."""
+    x = seed & 0xFFFFFFFF or 1
+    x, s0 = _splitmix64_next(x)
+    x, s1 = _splitmix64_next(x)
+    out = []
+    for _ in range(nout):
+        a = s0
+        b = s1
+        s0 = b
+        a ^= (a << 23) & _XS64_MASK
+        s1 = (a ^ b ^ (a >> 17) ^ (b >> 26)) & _XS64_MASK
+        out.append((s1 + b) & _XS64_MASK)
+    return out
+
+
+class V8XsGen:
+    """index -> (32-bit seed, packing) -> privkey. Space = 2^32 x 2."""
+    kind = "v8xs"
+    PACKS = 2
+
+    def space(self):
+        return (1 << 32) * self.PACKS
+
+    def candidate(self, i):
+        i = int(i)
+        pack = i % self.PACKS
+        seed = i // self.PACKS
+        outs = _xs128p_stream(seed, 4)
+        e = "little" if pack == 0 else "big"
+        b = b"".join(o.to_bytes(8, e) for o in outs)
+        return _priv_from_bytes(b)
+
+
+# -------------------------------------------------------- php mt_rand ----
+# PHP mt_rand() (< 7.1 era and still common): MT19937 seeded with
+# init_genrand(seed), but php_mt_rand returns 31-bit values (top bit
+# dropped). Brainwallet/vanity PHP scripts used it for "random" keys.
+
+def _mt32_init_genrand(seed: int):
+    mt = [0] * _MT_N
+    mt[0] = seed & 0xFFFFFFFF
+    for i in range(1, _MT_N):
+        mt[i] = (1812433253 * (mt[i - 1] ^ (mt[i - 1] >> 30)) + i) \
+            & 0xFFFFFFFF
+    return mt
+
+
+def _phpmt_stream(seed: int, nout: int):
+    mt = _mt32_init_genrand(seed)
+    idx = _MT_N
+    out = []
+    while len(out) < nout:
+        if idx >= _MT_N:
+            idx = _mt32_twist(mt, idx)
+        y = mt[idx]
+        idx += 1
+        y ^= y >> 11
+        y ^= (y << 7) & 0x9D2C5680
+        y ^= (y << 15) & 0xEFC60000
+        y ^= y >> 18
+        out.append((y >> 1) & 0x7FFFFFFF)   # PHP returns 31 bits
+    return out
+
+
+class PhpMtGen:
+    """index -> (32-bit seed, packing) -> privkey. Space = 2^32 x 2."""
+    kind = "phpmt"
+    PACKS = 2
+
+    def space(self):
+        return (1 << 32) * self.PACKS
+
+    def candidate(self, i):
+        i = int(i)
+        pack = i % self.PACKS
+        seed = i // self.PACKS
+        outs = _phpmt_stream(seed, 9)
+        if pack == 0:
+            b = b"".join((o & 0x7FFFFFFF).to_bytes(4, "little")
+                         for o in outs[:8])
+        else:
+            b = b"".join((o & 0x7FFFFFFF).to_bytes(4, "big")
+                         for o in outs[:8])
+        return _priv_from_bytes(b[:32])
+
+
+# ------------------------------------------------------ python random ----
+# CPython random.seed(str/bytes): key = int.from_bytes(s + sha512(s))
+# then init_by_array on its 32-bit limbs. Distinct from pat-ruby (int
+# seeds) -- this covers scripts that did random.seed("password123").
+
+def _pyrand_stream(seed32: int, nout: int):
+    s = str(seed32).encode()
+    a = int.from_bytes(s + hashlib.sha512(s).digest(), "big")
+    nkey = max(1, (a.bit_length() + 31) // 32)
+    key = [(a >> (32 * j)) & 0xFFFFFFFF for j in range(nkey)]
+    mt = _mt32_init_by_array(key)
+    idx = _MT_N
+    out = []
+    while len(out) < nout:
+        if idx >= _MT_N:
+            idx = _mt32_twist(mt, idx)
+        y = mt[idx]
+        idx += 1
+        y ^= y >> 11
+        y ^= (y << 7) & 0x9D2C5680
+        y ^= (y << 15) & 0xEFC60000
+        y ^= y >> 18
+        out.append(y & 0xFFFFFFFF)
+    return out
+
+
+class PyRandGen:
+    """index -> (32-bit seed-string int, packing) -> privkey.
+
+    Space = 2^32 seed-strings x 2 packings."""
+    kind = "pyrand"
+    PACKS = 2
+
+    def space(self):
+        return (1 << 32) * self.PACKS
+
+    def candidate(self, i):
+        i = int(i)
+        pack = i % self.PACKS
+        seed = i // self.PACKS
+        outs = _pyrand_stream(seed, 8)
+        e = "little" if pack == 0 else "big"
+        b = b"".join((o & 0xFFFFFFFF).to_bytes(4, e) for o in outs)
+        return _priv_from_bytes(b)
+
+
+# ------------------------------------------------------ pass phrases ----
+# Multi-word brainwallets: famous quotes, lyrics, and common passphrase
+# patterns people actually typed into brainwallet.org-style tools.
+# sha256(phrase) -> privkey (same derivation as pat-pass).
+
+_PHRASES = (
+    # famous quotes / sayings
+    "to be or not to be", "that is the question", "i think therefore i am",
+    "the only thing we have to fear is fear itself",
+    "ask not what your country can do for you",
+    "i have a dream", "we shall fight on the beaches",
+    "the quick brown fox jumps over the lazy dog",
+    "in the beginning god created the heaven and the earth",
+    "four score and seven years ago",
+    "it was the best of times it was the worst of times",
+    "call me ishmael", "it is a truth universally acknowledged",
+    "you had me at hello", "may the force be with you",
+    "i'll be back", "here's looking at you kid",
+    "the needs of the many outweigh the needs of the few",
+    "with great power comes great responsibility",
+    "i am your father", "why so serious",
+    "the cake is a lie", "i find your lack of faith disturbing",
+    # bitcoin / crypto culture
+    "bitcoin is freedom", "bitcoin is hope", "bitcoin is money",
+    "don't trust verify", "verify don't trust", "number go up",
+    "to the moon", "diamond hands", "paper hands",
+    "hodl", "stack sats", "buy bitcoin", "sound money",
+    "bitcoin whitepaper", "satoshi nakamoto", "running bitcoin",
+    "mastering bitcoin", "the bitcoin standard",
+    "correct horse battery staple", "abandon ship", "not your keys",
+    "not your coins", "be your own bank", "stay humble stack sats",
+    # songs / lyrics
+    "is this the real life", "is this just fantasy",
+    "another brick in the wall", "we don't need no education",
+    "hey jude", "let it be", "yesterday", "imagine there's no heaven",
+    "bohemian rhapsody", "sweet child o mine", "smells like teen spirit",
+    "loser", "enter sandman", "come as you are",
+    "billie jean is not my lover", "shake it off",
+    "bad romance", "rolling in the deep",
+    # common multi-word passphrases
+    "correcthorsebatterystaple", "thisisatest", "this is a test",
+    "test test test", "one two three four", "password password",
+    "letmein letmein", "welcome welcome", "admin admin",
+    "iloveyou iloveyou", "monkey monkey", "dragon dragon",
+    "sunshine sunshine", "princess princess", "football football",
+    "baseball baseball", "trustno1 trustno1",
+)
+
+_PHRASE_WORDS = (
+    "bitcoin", "satoshi", "crypto", "blockchain", "wallet", "private",
+    "secret", "password", "money", "gold", "diamond", "moon", "rocket",
+    "satoshi", "nakamoto", "vitalik", "ethereum", "defi", "hodl",
+    "lambo", "wagmi", "ngmi", "fud", "whale", "miner", "halving",
+    "genesis", "satoshi", "coin", "token", "exchange", "bank",
+)
+
+_PHRASE_SUFFIXES = ("", "1", "12", "123", "1234", "2024", "2025",
+                    "!", "!!", "?", " ", " ", " ")
+
+
+class PhraseGen:
+    """index -> (phrase, suffix) -> sha256 -> privkey.
+
+    Space = (famous phrases + common-word bigrams) x suffixes."""
+    kind = "phrases"
+
+    @staticmethod
+    def _entries():
+        ents = list(_PHRASES)
+        # common-word bigrams -- people string two dictionary words
+        seen = set(ents)
+        for a in _PHRASE_WORDS:
+            for b in _PHRASE_WORDS:
+                if a != b:
+                    p = f"{a} {b}"
+                    if p not in seen:
+                        seen.add(p)
+                        ents.append(p)
+        return ents
+
+    def space(self):
+        return len(self._entries()) * len(_PHRASE_SUFFIXES)
+
+    def candidate(self, i):
+        i = int(i)
+        si = i % len(_PHRASE_SUFFIXES)
+        ent = self._entries()[(i // len(_PHRASE_SUFFIXES))
+                              % len(self._entries())]
+        s = ent + _PHRASE_SUFFIXES[si]
+        return _priv_from_bytes(hashlib.sha256(s.encode()).digest())
+
+
 def build_generator(spec: dict):
     """spec = {"kind": ..., ...params} -> generator object."""
     kind = spec["kind"]
@@ -1699,6 +1942,14 @@ def build_generator(spec: dict):
         return MnemonicGen()
     if kind == "dates":
         return DatesGen()
+    if kind == "v8xs":
+        return V8XsGen()
+    if kind == "phpmt":
+        return PhpMtGen()
+    if kind == "pyrand":
+        return PyRandGen()
+    if kind == "phrases":
+        return PhraseGen()
     raise ValueError(f"unknown pattern kind {kind!r}")
 
 
@@ -1708,4 +1959,5 @@ DEFAULT_PATTERN_KINDS = ("mt32", "srand", "hex", "bip39mt",
                          "mwc", "pad32", "bip39seq", "bip39pass", "kdf",
                          "dev", "file", "java64", "dotnet", "drand",
                          "ruby", "mt64", "splitmix", "pcg", "lcg64",
-                         "dsha", "pin", "kb", "mnemonic", "dates")
+                         "dsha", "pin", "kb", "mnemonic", "dates",
+                         "v8xs", "phpmt", "pyrand", "phrases")

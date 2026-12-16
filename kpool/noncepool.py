@@ -59,8 +59,9 @@ def _bech32_hrp_expand(hrp):
            [ord(c) & 31 for c in hrp]
 
 
-def bech32_encode(hrp: str, witver: int, program: bytes) -> str:
-    """BIP173 encode (v0 witness programs only need 20/32-byte progs)."""
+def bech32_encode(hrp: str, witver: int, program: bytes,
+                  bech32m: bool = False) -> str:
+    """BIP173/350 encode (bech32m=True for v1+ witness programs)."""
     data = [witver]
     acc, bits = 0, 0
     for b in program:
@@ -72,7 +73,8 @@ def bech32_encode(hrp: str, witver: int, program: bytes) -> str:
     if bits:
         data.append((acc << (5 - bits)) & 31)
     values = _bech32_hrp_expand(hrp) + data
-    polymod = _bech32_polymod(values + [0] * 6) ^ 1
+    polymod = _bech32_polymod(values + [0] * 6) ^ (
+        0x2BC830A3 if bech32m else 1)
     checksum = [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
     return hrp + "1" + "".join(_BECH32_CHARSET[d] for d in data + checksum)
 
@@ -83,6 +85,11 @@ def p2wpkh_addresses(privkey_int: int):
     pk = PrivateKey((privkey_int % crypto.N).to_bytes(32, "big")).public_key
     return [bech32_encode("bc", 0, hash160(pk.format(compressed=c)))
             for c in (True, False)]
+
+
+def p2tr_address(xonly_hex: str) -> str:
+    """P2TR (bc1p...) address from a 32-byte x-only pubkey hex."""
+    return bech32_encode("bc", 1, bytes.fromhex(xonly_hex), bech32m=True)
 
 
 class NonceWorker:
@@ -132,16 +139,21 @@ class NonceSources:
             }
         for name, spec in specs.items():
             if spec.get("type") == "blocks":
-                # block-height range source; default = last ~30k blocks
-                # (~200 days) ending at the current tip
-                back = int(spec.get("back", 30000))
+                # block-height range source. Default = last ~30k blocks
+                # (~200 days) ending at the current tip. "archival"
+                # sources sweep old history instead: [from, tip-skip).
                 tip = self._tip_height()
-                lo = max(1, tip - back)
+                if spec.get("archival"):
+                    lo = int(spec.get("from", 1))
+                    hi = max(lo, tip - int(spec.get("skip", 30000)))
+                else:
+                    lo = max(1, tip - int(spec.get("back", 30000)))
+                    hi = tip
                 self._lists[name] = None      # blocks mode: no addr list
                 self._units[name] = int(spec.get("unit", 2))
                 self.registry.add_source(
                     name, spec.get("file", "blocks"),
-                    [[str(lo), str(tip)]])
+                    [[str(lo), str(hi)]])
                 continue
             addrs = self._load_list(spec)
             if not addrs:
@@ -386,7 +398,8 @@ class NoncePoolServer:
             int(rec["r"], 16); int(rec["s"], 16)
             if rec.get("z"):
                 int(rec["z"], 16)
-            return len(rec["pubkey"]) in (66, 130)
+            # 64-hex pubkey = schnorr x-only (P2TR); 66/130 = ECDSA
+            return len(rec["pubkey"]) in (64, 66, 130)
         except Exception:
             return False
 
@@ -419,7 +432,8 @@ class NoncePoolServer:
 
     async def _try_recover(self, pubkey: str, r_hex: str, rows):
         """rows: [(pubkey,r,s,z,txid,vin,addr,worker), ...] same r."""
-        from .noncecheck import recover_privkey
+        from .noncecheck import recover_privkey, recover_schnorr
+        schnorr = len(pubkey) == 64        # x-only pubkey -> BIP340
         sigs = []
         for pub, r, s, z, txid, vin, addr, worker in rows:
             try:
@@ -431,17 +445,25 @@ class NoncePoolServer:
                 continue
         if len(sigs) < 2:
             return
-        d = await asyncio.get_event_loop().run_in_executor(
-            None, recover_privkey, sigs)
+        loop = asyncio.get_event_loop()
+        d = await loop.run_in_executor(
+            None, recover_schnorr if schnorr else recover_privkey, sigs)
         if d is None:
             self.ledger.event(self.pool_name, "server", "dup_r_no_recover",
-                              f"pub={pubkey[:16]} r={r_hex[:16]}")
+                              f"pub={pubkey[:16]} r={r_hex[:16]}"
+                              f"{' schnorr' if schnorr else ''}")
             return
         priv_hex = f"{d:064x}"
         if self.ledger.privkey_recorded(priv_hex):
             return
-        # server derives addresses + checks balance -- unforgeable
+        # server derives addresses + checks balance -- unforgeable.
+        # Schnorr hits also check the P2TR output the sig came from.
         addrs = p2pkh_addresses(d) + p2wpkh_addresses(d)
+        if schnorr:
+            try:
+                addrs.append(p2tr_address(pubkey))
+            except Exception:
+                pass
         best_addr, best_bal = None, 0
         bal_fn = self.balance_fn
         if bal_fn is None:

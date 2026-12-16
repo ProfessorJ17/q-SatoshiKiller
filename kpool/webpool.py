@@ -34,12 +34,12 @@ class WebSources:
             with open(path) as f:
                 self.specs = json.load(f).get("sources", {})
         if not self.specs:
+            # NOTE: the deterministic sequential-WIF browser
+            # (all-bitcoin-private-keys-list) is intentionally NOT a web
+            # source -- it's the same keyspace as seq-low/seq-high,
+            # which scan locally for free. Web pool = curated lists
+            # only (leaked/brainwallet "with balance" pages).
             self.specs = {
-                "web-apk-list": {
-                    "url": "https://allprivatekeys.com/"
-                           "all-bitcoin-private-keys-list?page={page}",
-                    "ranges": [["0", "200000000"]],
-                    "balance": False},
                 "web-apk-leaked": {
                     "url": "https://allprivatekeys.com/"
                            "leaked-bitcoin-keys?page={page}",

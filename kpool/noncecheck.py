@@ -13,8 +13,9 @@ Every spend also REVEALS the pubkey, so address-only targets (e.g. the
 puzzle sweep) gain known pubkeys for free as their coins move.
 
 Supported input types: P2PKH, P2PK (legacy sighash), P2WPKH and
-P2SH-P2WPKH (BIP143). P2WSH multisig / P2TR (Schnorr) are detected but
-skipped — different sighash/signature math, tracked for later.
+P2SH-P2WPKH (BIP143), and P2TR key-path spends (BIP340 Schnorr --
+duplicate R_x under one x-only pubkey recovers the key the same way).
+P2WSH multisig / taproot script-path are detected but skipped.
 
 Usage:
     python -m kpool.noncecheck                      # all puzzle addrs
@@ -207,6 +208,61 @@ def bip143_sighash(tx: dict, idx: int, scriptcode_hex: str,
     return int.from_bytes(dsha(b), "big")
 
 
+def _sha256(b: bytes) -> bytes:
+    return hashlib.sha256(b).digest()
+
+
+def _tagged_hash(tag: str, msg: bytes) -> bytes:
+    th = _sha256(tag.encode())
+    return _sha256(th + th + msg)
+
+
+def bip341_sighash(tx: dict, idx: int, get_prev) -> int | None:
+    """BIP341 (Taproot) key-path sighash, SIGHASH_DEFAULT only.
+
+    Needs prevouts (scriptPubKey + amount) for EVERY input -- get_prev
+    is the same fetcher extract_sigs uses (cached by callers)."""
+    prevs = [get_prev(v["txid"], v["vout"]) for v in tx["vin"]]
+    if any(p is None for p in prevs):
+        return None
+    spks = [bytes.fromhex(p["scriptpubkey"]) for p in prevs]
+    sha_prevouts = _sha256(b"".join(
+        ser_outpoint(v["txid"], v["vout"]) for v in tx["vin"]))
+    sha_amounts = _sha256(b"".join(
+        p["value"].to_bytes(8, "little") for p in prevs))
+    sha_scriptpubkeys = _sha256(b"".join(
+        vi(len(s)) + s for s in spks))
+    sha_sequences = _sha256(b"".join(
+        ser_sequence(v.get("sequence", 0xFFFFFFFF)) for v in tx["vin"]))
+    sha_outputs = _sha256(b"".join(
+        ser_txout(v["value"], v["scriptpubkey"]) for v in tx["vout"]))
+    vin = tx["vin"][idx]
+    prev = prevs[idx]
+    spk = spks[idx]
+    # input info for ext_flag=0, no annex:
+    # outpoint || amount || scriptPubKey || nSequence
+    inp = (ser_outpoint(vin["txid"], vin["vout"])
+           + prev["value"].to_bytes(8, "little")
+           + vi(len(spk)) + spk
+           + ser_sequence(vin.get("sequence", 0xFFFFFFFF)))
+    sigmsg = (bytes([0])                       # hash_type = SIGHASH_DEFAULT
+              + tx["version"].to_bytes(4, "little", signed=True)
+              + tx["locktime"].to_bytes(4, "little")
+              + sha_prevouts + sha_amounts + sha_scriptpubkeys
+              + sha_sequences + sha_outputs
+              + bytes([0])                     # spend_type: ext=0, annex=0
+              + inp)
+    # epoch 0 prefix, then the tagged hash
+    return int.from_bytes(_tagged_hash("TapSighash", b"\x00" + sigmsg),
+                          "big")
+
+
+def bip340_challenge(rx: bytes, px: bytes, msg32: bytes) -> int:
+    """BIP340 challenge e = int(tagged_hash(tag, Rx||Px||m))."""
+    return int.from_bytes(
+        _tagged_hash("BIP0340/challenge", rx + px + msg32), "big")
+
+
 # -------------------------------------------------- signature extraction --
 
 def _p2pkh_scriptcode(pubkey_hex: str) -> str:
@@ -264,6 +320,20 @@ def extract_sigs(tx: dict, get_prev):
                                    segwit=True, kind="p2sh-p2wpkh")
                         out.append(rec)
                         continue
+            # P2TR key-path: witness = [64-byte schnorr sig], x-only
+            # pubkey lives in the prevout scriptPubKey (no parsing of
+            # the witness pubkey needed). Script-path spends have
+            # >=2 witness items and are skipped.
+            if st == "p2tr" and len(wit) == 1 and len(wit[0]) == 64:
+                sig64 = bytes.fromhex(wit[0])
+                rec.update(
+                    pubkey=spk[2:34].hex(),          # x-only, 64 hex
+                    r=int.from_bytes(sig64[:32], "big"),
+                    s=int.from_bytes(sig64[32:], "big"),
+                    hashtype=1, schnorr=True,
+                    z=bip341_sighash(tx, idx, get_prev))
+                out.append(rec)
+                continue
             # P2WSH / other witness programs: detected, unsupported
             rec["kind"] = "p2wsh-or-other"
             out.append(rec)
@@ -307,7 +377,9 @@ def tx_sig_records(tx: dict, get_prev, addr: str = ""):
     for r in extract_sigs(tx, get_prev):
         if "pubkey" not in r:
             continue
-        if r["hashtype"] != 1:
+        if r.get("schnorr"):
+            z = r.get("z")          # BIP341 sighash precomputed
+        elif r["hashtype"] != 1:
             z = None
         elif r.get("segwit"):
             z = bip143_sighash(tx, r["vin_idx"], r["scriptcode"],
@@ -346,6 +418,41 @@ def recover_privkey(sigs):
                 if comp == a["pubkey"] or \
                         pk.public_key.format(compressed=False).hex() \
                         == a["pubkey"]:
+                    return d
+            except Exception:
+                continue
+    return None
+
+
+def _xonly_pubkey(priv_int: int) -> bytes:
+    """x-coordinate (32B) of the pubkey for priv_int."""
+    pk = PrivateKey((priv_int % N).to_bytes(32, "big")).public_key
+    return pk.format(compressed=False)[1:33]
+
+
+def recover_schnorr(sigs):
+    """BIP340 nonce-reuse recovery. sigs share pubkey (x-only hex) +
+    r (R_x int); each has s (int) and z (BIP341 sighash int).
+
+    s_i = k + e_i*d  =>  d = (s1 - s2) / (e1 - e2)  (mod n)
+    """
+    px = bytes.fromhex(sigs[0]["pubkey"])
+    rx = sigs[0]["r"].to_bytes(32, "big")
+    for i in range(len(sigs)):
+        for j in range(i + 1, len(sigs)):
+            a, b = sigs[i], sigs[j]
+            if a["s"] == b["s"] or not a.get("z") or not b.get("z"):
+                continue
+            try:
+                e1 = bip340_challenge(rx, px, a["z"].to_bytes(32, "big"))
+                e2 = bip340_challenge(rx, px, b["z"].to_bytes(32, "big"))
+                d = ((a["s"] - b["s"]) * pow((e1 - e2) % N, -1, N)) % N
+            except (ValueError, OverflowError):
+                continue
+            if not (1 <= d < N):
+                continue
+            try:
+                if _xonly_pubkey(d) == px:
                     return d
             except Exception:
                 continue
@@ -460,7 +567,9 @@ def main():
                 if "pubkey" not in r:
                     n_unsup += 1
                     continue
-                if r["hashtype"] != 1:
+                if r.get("schnorr"):
+                    pass                     # z precomputed in extract
+                elif r["hashtype"] != 1:
                     r["z"] = None           # only SIGHASH_ALL for now
                     n_unsup += 1
                 elif r.get("segwit"):
@@ -495,7 +604,8 @@ def main():
             report["dup_r_groups"].append(entry)
             print(f"  pubkey {pub[:20]}... r={hex(r)[:18]}... "
                   f"x{len(group)} txs={entry['txids'][:3]}")
-            d = recover_privkey(group)
+            d = (recover_schnorr(group) if len(pub) == 64
+                 else recover_privkey(group))
             if d is not None:
                 hx = f"{d:064x}"
                 entry["privkey_hex"] = hx

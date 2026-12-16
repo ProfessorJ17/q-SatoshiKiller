@@ -209,6 +209,25 @@ class PoolServer:
         n = conn.puzzle_n or self.default_puzzle
         return n, self._pools[n]
 
+    _status_cache = None
+
+    def _auto_default(self) -> int:
+        """Lowest UNSOLVED pubkey puzzle -- workers without --puzzle
+        follow the easiest remaining target instead of a static pin.
+        status_map is file-backed and static, so cache it."""
+        try:
+            if self._status_cache is None:
+                from .puzzles import status_map
+                self._status_cache = status_map()
+            sm = self._status_cache
+            cands = [n for n in self._pools
+                     if not (self.controls
+                             and not self.controls.enabled("kangaroo", n))]
+            unsolved = [n for n in cands if sm.get(n) != "SOLVED"]
+            return min(unsolved or cands or list(self._pools))
+        except Exception:
+            return self.default_puzzle
+
     async def _work_req(self, conn: Connection, payload: bytes = b""):
         # Optional puzzle selector: ASCII puzzle number in the WORK_REQ
         # payload (empty payload = default/first-choice puzzle). The
@@ -221,7 +240,10 @@ class PoolServer:
                     sel = int(txt)
             except Exception:
                 sel = None
-            conn.puzzle_n = sel if sel in self._pools else self.default_puzzle
+            if sel in self._pools:
+                conn.puzzle_n = sel
+            else:
+                conn.puzzle_n = self._auto_default()
         n, pool = self._pool_for(conn)
         if self.controls and not self.controls.enabled("kangaroo", n):
             # puzzle disabled via admin controls -- reject new work. The

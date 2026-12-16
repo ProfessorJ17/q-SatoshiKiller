@@ -4,6 +4,8 @@
   "nonce-rich1000": {"file": "rich1000_addrs.txt"},
   "nonce-rich5000": {"file": "rich5000_addrs.txt"},
   "nonce-rich10000":{"file": "rich10000_addrs.txt"},
-  "nonce-blocks":   {"type": "blocks", "back": 30000, "unit": 2}
+  "nonce-blocks":   {"type": "blocks", "back": 30000, "unit": 2},
+  "nonce-blocks-hist": {"type": "blocks", "archival": true, "from": 1,
+                        "skip": 30000, "unit": 4}
  }
 }
