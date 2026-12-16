@@ -40,6 +40,8 @@
   .pzbtn.off{background:#161b22}
   .pzbtn.solved{opacity:.45;text-decoration:line-through}
   .ctlrow{padding:.1rem 0}
+  details.ctl{margin-top:.5rem}
+  details.ctl summary{cursor:pointer;color:#58a6ff;font-size:.9rem}
 </style>
 </head>
 <body>
@@ -79,7 +81,6 @@
   hit share the cut — the server snapshots eligible shares per hit.</p>
   <div class="card" id="adminCard" style="display:none">
     <h3>Admin</h3>
-    <div id="poolControls"></div>
     <div id="adminFound"></div>
     <div id="adminHits"></div>
   </div>
@@ -125,115 +126,111 @@ function fmtTs(ts) {
 }
 
 // ---- pool controls (start/stop scans & kangaroo puzzles) -----------------
-const POOL_LABELS = {kangaroo: 'Kangaroo pool',
-                     scan: 'Scan pool — weak-key sources',
-                     puzzle: 'Puzzle sweep — address-only'};
-let _pzStatus = {};   // puzzle number -> 'SOLVED' | 'UNSOLVED' | '?'
+// Rendered inline inside each pool's own card (see ctlHtml in loadBoards),
+// not in the admin card. Admin-only: IS_ADMIN gates rendering.
+let IS_ADMIN = false;
+let CTL = null;        // last /admin/controls response {controls, phase}
+const PZSTATUS = {};   // puzzle number -> 'SOLVED' | 'UNSOLVED' | '?'
 
-async function loadPuzzleStatus(){
+async function refreshCtl(){
   try {
     const d = await adminFetch('/admin/puzzles');
-    for (const p of (d.puzzles || [])) _pzStatus[p.n] = p.status;
-  } catch (e) {}
+    for (const p of (d.puzzles || [])) PZSTATUS[p.n] = p.status;
+    CTL = await adminFetch('/admin/controls');
+  } catch (e) { CTL = null; }
 }
 
-function ctlLabel(pool, name){
-  if (pool === 'kangaroo') return 'puzzle #' + name;
-  if (pool === 'puzzle')   return 'puzzle #' + name.replace(/^pz-/, '');
-  return name;
+function ctlEnabled(pool, name){
+  return !!(((CTL || {}).controls || {})[pool] || {})[name];
 }
 
-async function loadControls(){
-  const host = document.getElementById('poolControls');
-  try {
-    await loadPuzzleStatus();
-    const d = await adminFetch('/admin/controls');
-    const c = d.controls || {};
-    let html = '<h3>Pool controls</h3>' +
-      '<p class="muted">Off = server stops assigning new work; workers ' +
-      'finish their current unit then exit. Changes persist across ' +
-      'restarts. ✓ = puzzle already solved.</p>';
+// HTML injected into each pool card header. `pool` is the POOLS key.
+function ctlHtml(pool){
+  if (!IS_ADMIN || !CTL) return '';
+  const c = CTL.controls || {};
+  const m = ' <span class="muted" style="font-size:.85em">' +
+            '(admin: changes apply live)</span>';
 
-    // -- kangaroo: one START/STOP button per pubkey puzzle ---------------
-    const kItems = Object.entries(c.kangaroo || {});
-    if (kItems.length) {
-      const on = kItems.filter(([, e]) => e).length;
-      html += `<div class="card" style="padding:.6rem">` +
-        `<b>${POOL_LABELS.kangaroo}</b> ` +
-        `<span class="muted">(${on}/${kItems.length} enabled)</span><br>` +
-        `<button onclick="setAllCtl('kangaroo',true)">all on</button> ` +
-        `<button onclick="setAllCtl('kangaroo',false)">all off</button>` +
-        kItems.map(([n, e]) =>
-          `<button class="pzbtn ${e ? 'on' : 'off'}" data-name="${n}" ` +
-          `onclick="toggleCtl('kangaroo','${n}',${!e})">` +
-          `#${n} ${e ? '&#9632; stop' : '&#9654; start'}</button>`).join('') +
-        `</div>`;
-    }
-
-    // -- puzzle sweep: numbered grid, solved ones dimmed ------------------
-    const pItems = Object.entries(c.puzzle || {});
-    if (pItems.length) {
-      const en = {};
-      pItems.forEach(([n, e]) => { en[n] = e; });
-      const on = pItems.filter(([, e]) => e).length;
-      const pzSorted = Object.keys(en)
-        .sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)));
-      const phase = ((d.phase || {}).puzzle) || '';
-      const phaseOpts = pzSorted.map(n =>
-        `<option value="${n}" ${n === phase ? 'selected' : ''}>${n}</option>`
-      ).join('');
-      const cells = pzSorted.map(n => {
-          const num = n.replace(/^pz-/, '');
-          const e = en[n];
-          const solved = (_pzStatus[num] || '?') === 'SOLVED';
-          return `<button class="pzbtn ${e ? 'on' : 'off'} ` +
-            `${solved ? 'solved' : ''}" data-name="${n}" ` +
-            `title="puzzle #${num} — ${_pzStatus[num] || 'unknown'}" ` +
-            `onclick="toggleCtl('puzzle','${n}',${!e})">` +
-            `#${num}${solved ? ' ✓' : ''}</button>`;
-        }).join('');
-      html += `<div class="card" style="padding:.6rem">` +
-        `<b>${POOL_LABELS.puzzle}</b> ` +
-        `<span class="muted">(${on}/${pItems.length} enabled)</span><br>` +
-        `<button onclick="setAllCtl('puzzle',true)">all on</button> ` +
-        `<button onclick="setAllCtl('puzzle',false)">all off</button> ` +
-        `<input placeholder="filter (e.g. 7 or pz-7)" ` +
-        `oninput="filterCtl(this,'puzzle')" ` +
-        `style="width:12rem;display:inline-block"><br>` +
-        `<span class="muted">phase:</span> <b>${phase || '—'}</b> ` +
-        `<select id="phaseSel-puzzle">${phaseOpts}</select>` +
-        `<button onclick="setPhase('puzzle',document.getElementById('phaseSel-puzzle').value)">set phase</button>` +
-        `<button onclick="setPhase('puzzle',null)">clear</button>` +
-        `<span class="muted"> — only the phase puzzle is served; on a hit ` +
-        `it auto-advances to the next enabled one</span><br>` +
-        `<div id="ctl-puzzle" class="pzgrid">${cells}</div></div>`;
-    }
-
-    // -- scan pool: checkbox rows ----------------------------------------
-    const sItems = Object.entries(c.scan || {});
-    if (sItems.length) {
-      const on = sItems.filter(([, e]) => e).length;
-      const rows = sItems.map(([n, e]) =>
-        `<div class="ctlrow" data-name="${n}">` +
-        `<label style="font-weight:normal">` +
-        `<input type="checkbox" ${e ? 'checked' : ''} ` +
-        `onchange="toggleCtl('scan','${n}',this.checked)"> ` +
-        `${ctlLabel('scan', n)}</label></div>`).join('');
-      html += `<div class="card" style="padding:.6rem">` +
-        `<b>${POOL_LABELS.scan}</b> ` +
-        `<span class="muted">(${on}/${sItems.length} enabled)</span><br>` +
-        `<button onclick="setAllCtl('scan',true)">all on</button> ` +
-        `<button onclick="setAllCtl('scan',false)">all off</button> ` +
-        `<input placeholder="filter" oninput="filterCtl(this,'scan')" ` +
-        `style="width:9rem;display:inline-block">` +
-        `<div id="ctl-scan" style="max-height:15rem;overflow-y:auto;` +
-        `margin-top:.4rem">${rows}</div></div>`;
-    }
-
-    host.innerHTML = html || '<p class="muted">no controllable pools</p>';
-  } catch (e) {
-    host.innerHTML = `<p class="muted">controls unavailable: ${e.message}</p>`;
+  // kangaroo-<n>: this card IS one puzzle -> a start/stop dropdown
+  const km = pool.match(/^kangaroo-(\d+)$/);
+  if (km) {
+    const n = km[1], on = ctlEnabled('kangaroo', n);
+    return m + `<br><span class="muted">pool:</span> ` +
+      `<select onchange="setOneCtl('kangaroo','${n}',this.value==='on')">` +
+      `<option value="off" ${on ? '' : 'selected'}>stopped</option>` +
+      `<option value="on" ${on ? 'selected' : ''}>running</option>` +
+      `</select>`;
   }
+
+  if (pool === 'scan') {
+    const items = Object.entries(c.scan || {});
+    if (!items.length) return '';
+    const on = items.filter(([, e]) => e).length;
+    const rows = items.map(([n, e]) =>
+      `<div class="ctlrow" data-name="${n}">` +
+      `<label style="font-weight:normal">` +
+      `<input type="checkbox" ${e ? 'checked' : ''} ` +
+      `onchange="toggleCtl('scan','${n}',this.checked)"> ` +
+      `${n}</label></div>`).join('');
+    return m + `<br><details class="ctl"><summary>sources ` +
+      `(${on}/${items.length} on)</summary>` +
+      `<button onclick="setAllCtl('scan',true)">all on</button> ` +
+      `<button onclick="setAllCtl('scan',false)">all off</button> ` +
+      `<input placeholder="filter" oninput="filterCtl(this,'scan')" ` +
+      `style="width:9rem;display:inline-block">` +
+      `<div id="ctl-scan" style="max-height:12rem;overflow-y:auto;` +
+      `margin-top:.4rem">${rows}</div></details>`;
+  }
+
+  if (pool === 'puzzle') {
+    const items = Object.entries(c.puzzle || {});
+    if (!items.length) return '';
+    const on = items.filter(([, e]) => e).length;
+    const sorted = Object.keys(Object.fromEntries(items))
+      .sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)));
+    const phase = ((CTL.phase || {}).puzzle) || '';
+    // active-puzzle dropdown: '' = no phase (all enabled served)
+    const opts = [`<option value="" ${phase ? '' : 'selected'}>` +
+                 `— no phase (all on) —</option>`].concat(
+      sorted.map(n => {
+        const num = n.slice(3);
+        const st = PZSTATUS[num];
+        const tag = st === 'SOLVED' ? ' ✓solved' : '';
+        return `<option value="${n}" ${n === phase ? 'selected' : ''}>` +
+               `#${num}${tag}</option>`;
+      })).join('');
+    const cells = sorted.map(n => {
+      const num = n.slice(3);
+      const e = ctlEnabled('puzzle', n);
+      const solved = (PZSTATUS[num] || '?') === 'SOLVED';
+      return `<button class="pzbtn ${e ? 'on' : 'off'} ` +
+        `${solved ? 'solved' : ''}" data-name="${n}" ` +
+        `title="puzzle #${num} — ${PZSTATUS[num] || 'unknown'}" ` +
+        `onclick="toggleCtl('puzzle','${n}',${!e})">` +
+        `#${num}${solved ? ' ✓' : ''}</button>`;
+    }).join('');
+    return m + `<br><span class="muted">active puzzle:</span> ` +
+      `<select onchange="setPhase('puzzle',this.value || null)">${opts}` +
+      `</select> <span class="muted">— served first; on a hit auto-` +
+      `advances to next enabled</span><br>` +
+      `<details class="ctl"><summary>rotation targets ` +
+      `(${on}/${items.length} on)</summary>` +
+      `<button onclick="setAllCtl('puzzle',true)">all on</button> ` +
+      `<button onclick="setAllCtl('puzzle',false)">all off</button> ` +
+      `<input placeholder="filter (e.g. 7)" ` +
+      `oninput="filterCtl(this,'puzzle')" ` +
+      `style="width:9rem;display:inline-block">` +
+      `<div id="ctl-puzzle" class="pzgrid">${cells}</div></details>`;
+  }
+  return '';
+}
+
+async function setOneCtl(pool, name, enabled){
+  await adminFetch('/admin/controls', {
+    method: 'POST',
+    body: JSON.stringify({ pool, name, enabled })
+  });
+  await refreshCtl(); loadBoards();
 }
 
 async function toggleCtl(pool, name, enabled){
@@ -241,7 +238,7 @@ async function toggleCtl(pool, name, enabled){
     method: 'POST',
     body: JSON.stringify({ pool, name, enabled })
   });
-  loadControls();
+  await refreshCtl(); loadBoards();
 }
 
 async function setPhase(pool, name){
@@ -249,7 +246,7 @@ async function setPhase(pool, name){
     method: 'POST',
     body: JSON.stringify({ pool, phase: name })
   });
-  loadControls();
+  await refreshCtl(); loadBoards();
 }
 
 async function setAllCtl(pool, enabled){
@@ -258,7 +255,7 @@ async function setAllCtl(pool, enabled){
     method: 'POST',
     body: JSON.stringify({ pool, all: enabled })
   });
-  loadControls();
+  await refreshCtl(); loadBoards();
 }
 
 function filterCtl(inp, pool){
@@ -273,7 +270,6 @@ function filterCtl(inp, pool){
 async function loadAdmin(){
   const card = document.getElementById('adminCard');
   card.style.display = 'block';
-  loadControls();
   try {
     const fk = await adminFetch('/admin/found_keys');
     const rows = (fk.found_keys || []).map(k => `
@@ -347,8 +343,10 @@ auth.onAuthStateChanged(async user => {
   document.getElementById('adminCard').style.display = 'none';
   await loadAddresses(user);
   await loadProfile(user);
+  IS_ADMIN = ADMIN_EMAILS.includes((user.email || '').toLowerCase());
+  if (IS_ADMIN) await refreshCtl();
   loadBoards();
-  if (ADMIN_EMAILS.includes((user.email || '').toLowerCase())) {
+  if (IS_ADMIN) {
     loadAdmin();
   }
 });
@@ -519,7 +517,7 @@ async function loadBoards(){
              `<td>${r.hits||0}</td>` +
              `<td>${((r.units||0)/tot*100).toFixed(3)}%</td></tr>`;
     }).join('');
-    html += `<div class="card"><h3>${label}</h3>` +
+    html += `<div class="card"><h3>${label}</h3>` + ctlHtml(pool) +
       `<table><thead><tr><th>#</th><th>worker</th><th>${col}</th>` +
       `<th>hits</th><th>share</th></tr></thead><tbody>${rows ||
       '<tr><td colspan="5" class="muted">no workers yet</td></tr>'}` +
