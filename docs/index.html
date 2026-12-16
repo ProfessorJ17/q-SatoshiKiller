@@ -26,13 +26,14 @@
 <body>
 <h1>⚡ kpool — Bitcoin puzzle pools</h1>
 <p class="muted">
-  Three pooled solvers, one ledger. <b>Kangaroo pool</b> attacks the
+  Four pooled solvers, one ledger. <b>Kangaroo pool</b> attacks the
   pubkey-exposed Bitcoin puzzle transactions (#140–#160) with a
   distributed Pollard's-kangaroo protocol. <b>Scan pool</b> sweeps
   low-entropy private-key spaces — sequential ranges, broken PRNGs,
   weak passphrases — for addresses on the watchlist. <b>Puzzle sweep</b>
   brute-forces the remaining address-only puzzles key-range by
-  key-range. Persistent coverage memory means nobody double-scans.
+  key-range. <b>Nonce pool</b> scans transaction signatures for ECDSA
+  nonce reuse. Persistent coverage memory means nobody double-scans.
 </p>
 
 <div class="card warn">
@@ -139,7 +140,7 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
             ∝ their DPs in that period</td></tr>
     <tr><td>Scan / puzzle sweep</td><td>keys scanned</td>
         <td>same rule, per hit, per pool</td></tr>
-    <tr><td>Nonce</td><td>addresses scanned</td>
+    <tr><td>Nonce</td><td>addresses / txs scanned</td>
         <td>same rule, per hit, per pool</td></tr>
   </table>
   <p class="muted">Period counters reset on every hit — if you join
@@ -150,10 +151,13 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
 <h2>Run your own server</h2>
 <div class="card">
   <pre>pip install -r requirements.txt
-python -m kpool --puzzle 140 --port 17403 --scan-port 17410 --admin-port 8080
+python -m kpool --puzzle 140 --port 17403 --scan-port 17410 \
+    --puzzle-scan-port 17411 --nonce-port 17412 --admin-port 8080
 # expose raw TCP, e.g. ngrok (free) or cloudflared:
 ngrok tcp 17403
-ngrok tcp 17410</pre>
+ngrok tcp 17410
+ngrok tcp 17411
+ngrok tcp 17412</pre>
   <p class="muted">Full runbook: <a href="../KPOOL.md">KPOOL.md</a> in
   the repo. <b>Note:</b> the free ngrok endpoints above are ephemeral —
   they change whenever the tunnels restart; check this page or the repo
