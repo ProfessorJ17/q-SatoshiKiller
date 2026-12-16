@@ -259,6 +259,7 @@ class NonceClient:
                 await asyncio.sleep(3)
 
     async def _run_loop(self, max_units):
+        zero_streak = {}          # source -> consecutive empty units
         while max_units is None or self._units < max_units:
             src = self.source
             if not src:
@@ -268,7 +269,13 @@ class NonceClient:
                 if not live:
                     print("[worker] no enabled sources with coverage left")
                     return
-                src = min(live, key=lambda i: i["pct"])["name"]
+                # skip sources that keep yielding nothing (dead endpoint,
+                # unreachable mempool API, etc.) -- but if EVERYTHING is
+                # streaking, fall back to least-covered anyway
+                fresh = [i for i in live
+                         if zero_streak.get(i["name"], 0) < 3]
+                pool = fresh or live
+                src = min(pool, key=lambda i: i["pct"])["name"]
             await self._send({"op": "work", "source": src})
             a = await self._recv()
             op = a.get("op")
@@ -285,11 +292,24 @@ class NonceClient:
             t0 = time.time()
             n_items, n_sig, n_tx, credit = await self.run_unit(a)
             self._units += 1
+            # zero-yield tracking: a unit with no txs AND no sigs means
+            # fetches are failing -- back off this source for a while
+            if n_tx == 0 and n_sig == 0:
+                zero_streak[src] = zero_streak.get(src, 0) + 1
+            else:
+                zero_streak[src] = 0
+            if zero_streak.get(src, 0) >= 5:
+                # pinned source is dead -- release it so election can
+                # move to a healthier source
+                print(f"[worker] {src} yielded nothing 5x -- unpinning")
+                self.source = None
+            else:
+                self.source = src   # stay pinned to this source
             print(f"[worker] unit {self._units}: {n_items} items, "
                   f"{n_tx} txs, "
                   f"{n_sig} sigs ({time.time()-t0:.0f}s) "
-                  f"credited={credit.get('units')}")
-            self.source = src   # stay pinned to this source
+                  f"credited={credit.get('units')} "
+                  f"zero_streak={zero_streak.get(src, 0)}")
 
 
 async def _main(args):
