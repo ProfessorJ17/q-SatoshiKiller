@@ -1,0 +1,19 @@
+{
+ "sources": {
+  "web-apk-list": {
+   "url": "https://allprivatekeys.com/all-bitcoin-private-keys-list?page={page}",
+   "ranges": [["0", "200000000"]],
+   "balance": false
+  },
+  "web-apk-leaked": {
+   "url": "https://allprivatekeys.com/leaked-bitcoin-keys?page={page}",
+   "ranges": [["0", "400000"]],
+   "balance": true
+  },
+  "web-apk-brain": {
+   "url": "https://allprivatekeys.com/hacked-brainwallets-with-balance?page={page}",
+   "ranges": [["0", "4000"]],
+   "balance": true
+  }
+ }
+}

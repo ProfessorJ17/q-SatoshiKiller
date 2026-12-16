@@ -26,7 +26,7 @@
 <body>
 <h1>⚡ kpool — Bitcoin puzzle pools</h1>
 <p class="muted">
-  Four pooled solvers, one ledger. <b>Kangaroo pool</b> attacks the
+  Four pooled solvers plus a web-scraping pool, one ledger. <b>Kangaroo pool</b> attacks the
   pubkey-exposed Bitcoin puzzle transactions (#140–#160) with a
   distributed Pollard's-kangaroo protocol. <b>Scan pool</b> sweeps
   low-entropy private-key spaces — sequential ranges, broken PRNGs,
@@ -122,7 +122,22 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
   low-probability sweep, but a hit pays the full key.</p>
 </div>
 
-<h2>5 · Dashboard &amp; leaderboard</h2>
+<h2>5 · Web pool (keyspace site scraping)</h2>
+<div class="card">
+  <p>Workers scrape paginated private-key directory sites
+  (allprivatekeys.com-style WIF listings, <b>leaked-key</b> and
+  <b>brainwallet-with-balance</b> pages), extract every candidate key,
+  and check it against the watchlist — plus a live Esplora balance
+  re-check on "with balance" sources, so only <i>currently</i> unspent
+  keys pay out. Server re-validates every hit:</p>
+  <pre>python -m kpool.webworker --pool <b>HOST:PORT</b> \
+    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt</pre>
+  <p class="muted">Honest odds: the famous leaked/brainwallet keys were
+  swept years ago — but the lists keep growing, keys get re-used, and
+  new deposits land on old addresses. Cheap to run, real keys.</p>
+</div>
+
+<h2>6 · Dashboard &amp; leaderboard</h2>
 <div class="card">
   <p>Sign in with Google or email to see per-pool contribution %.
   Private keys are <b>never</b> visible to users — admin-only.</p>

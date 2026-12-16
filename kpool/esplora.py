@@ -17,6 +17,7 @@ import urllib.request
 # Order matters: cheapest-to-trust first. All are read-only Esplora APIs.
 _DEFAULT_BASES = [
     "https://blockstream.info/api",
+    "https://mempool.mineracks.com/api",
     "https://mempool.space/api",
     "https://mempool.emzy.de/api",
 ]

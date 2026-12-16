@@ -15,6 +15,7 @@ from .monitor import BalanceMonitor
 from .sources import SourceRegistry
 from .scanserver import ScanPoolServer
 from .noncepool import NoncePoolServer, NonceSources
+from .webpool import WebPoolServer, WebSources
 from .controls import Controls
 
 
@@ -118,6 +119,17 @@ async def amain(args):
                                        pool_name="nonce",
                                        controls=controls)
 
+    # -- web pool (keyspace-directory site scraping) ------------------------------
+    web_server = None
+    web_sources = None
+    if args.web_port:
+        web_sources = WebSources(args.web_sources_file
+                                 or "web_sources.json")
+        web_server = WebPoolServer(ledger, web_sources,
+                                   unit_pages=args.web_unit,
+                                   on_hit=_on_scan_hit,
+                                   controls=controls)
+
     await server.start(args.host, args.port,
                        tls_cert=args.tls_cert, tls_key=args.tls_key)
     print(f"[kpool] kangaroo pools #{','.join(map(str, pools))} "
@@ -134,6 +146,8 @@ async def amain(args):
                        if puzzle_sources else {}),
             "nonce": ({n: True for n in nonce_sources.names()}
                       if nonce_sources else {}),
+            "web": ({n: True for n in web_sources.names()}
+                    if web_sources else {}),
         }
 
     admin = AdminAPI(dpstore, ledger, host=args.admin_host,
@@ -165,6 +179,12 @@ async def amain(args):
         servers.append(nsrv)
         print(f"[kpool] nonce pool on {args.host}:{args.nonce_port} "
               f"({len(nonce_sources.names())} address sources)")
+
+    if args.web_port:
+        wsrv = await web_server.start(args.host, args.web_port)
+        servers.append(wsrv)
+        print(f"[kpool] web pool on {args.host}:{args.web_port} "
+              f"({len(web_sources.names())} site sources)")
 
     async with servers[0]:
         if len(servers) > 1:
@@ -204,6 +224,12 @@ def main():
                     help="addresses per nonce assignment unit")
     ap.add_argument("--nonce-sources-file", default=None,
                     help="JSON file with nonce pool address sources")
+    ap.add_argument("--web-port", type=int, default=0,
+                    help="enable web-keyspace pool on this port (0=off)")
+    ap.add_argument("--web-unit", type=int, default=10,
+                    help="pages per web assignment unit")
+    ap.add_argument("--web-sources-file", default=None,
+                    help="JSON file with web pool site sources")
     ap.add_argument("--controls-file", default=None,
                     help="JSON file for pool on/off toggles "
                          "(default controls.json)")

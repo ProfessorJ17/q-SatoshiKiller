@@ -191,7 +191,7 @@ function ctlHtml(pool){
       `</details>`;
   }
 
-  if (pool === 'scan' || pool === 'nonce') {
+  if (pool === 'scan' || pool === 'nonce' || pool === 'web') {
     const items = Object.entries(c[pool] || {});
     if (!items.length) return '';
     const on = items.filter(([, e]) => e).length;
@@ -206,6 +206,8 @@ function ctlHtml(pool){
       `${active ? '● ' : ''}${n}</label></div>`;
     }).join('');
     const activeTxt = pool === 'scan'
+      ? `active: <b>${phase || '(none)'}</b> `
+      : pool === 'web'
       ? `active: <b>${phase || '(none)'}</b> `
       : `auto: least-covered source `;
     return m + `<br><span class="muted">pool:</span> ` +
@@ -529,6 +531,7 @@ const POOLS = [
   ['scan',         'Scan pool — weak-key sources'],
   ['puzzle',       'Puzzle sweep — address-only puzzles'],
   ['nonce',        'Nonce pool — ECDSA k-reuse signatures'],
+  ['web',          'Web pool — keyspace site scraping'],
 ];
 // leaderboard sub-pools merged into the single kangaroo card
 const KANG_SUBS = ['kangaroo-140', 'kangaroo-145', 'kangaroo-150',

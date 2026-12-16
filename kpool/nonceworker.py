@@ -21,6 +21,18 @@ import time
 from . import noncecheck as nc
 
 
+def _coalesce(idxs, base):
+    """Sorted item indices -> [[start,end), ...] absolute ranges."""
+    out = []
+    for i in sorted(idxs):
+        s, e = base + i, base + i + 1
+        if out and s == out[-1][1]:
+            out[-1][1] = e
+        else:
+            out.append([s, e])
+    return out
+
+
 class NonceClient:
     def __init__(self, host, port, worker, source=None,
                  pages=2, delay=0.1, chunk=1000):
@@ -46,7 +58,7 @@ class NonceClient:
 
     async def connect(self):
         self.reader, self.writer = await asyncio.open_connection(
-            self.host, self.port)
+            self.host, self.port, limit=4 * 1024 * 1024)
         await self._send({"op": "hello", "worker": self.worker})
         r = await self._recv()
         if r.get("op") != "hello_ok":
@@ -97,12 +109,14 @@ class NonceClient:
         n_tx = 0
         if a.get("mode") == "blocks":
             loop = asyncio.get_event_loop()
-            for height in a["heights"]:
+            done_idx = []
+            for hi, height in enumerate(a["heights"]):
                 try:
                     txs = await self._block_txs(height)
                 except Exception as e:
                     print(f"[worker] block {height}: fetch failed {e}")
                     continue
+                done_idx.append(hi)
                 n_tx += len(txs)
                 # pre-fetch every referenced prev tx concurrently --
                 # serial per-input fetches would take ~30min/block
@@ -141,16 +155,28 @@ class NonceClient:
             await self._send({"op": "unit_done", "source": a["source"],
                               "start": a["start"], "end": a["end"],
                               "units": n_tx, "sigs": len(records),
+                              "scanned": _coalesce(done_idx, a["start"]),
                               "txs": n_tx})
             return n_tx, len(records), n_tx, await self._recv()
         addrs = a["addrs"]
-        for addr in addrs:
-            try:
-                txs = await asyncio.get_event_loop().run_in_executor(
-                    None, nc._address_txs, addr, self.pages)
-            except Exception as e:
-                print(f"[worker] {addr}: fetch failed {e}")
+        ok_idx = []
+        for i, addr in enumerate(addrs):
+            txs = None
+            for attempt in range(2):      # one retry on fetch failure
+                try:
+                    txs = await asyncio.get_event_loop().run_in_executor(
+                        None, nc._address_txs, addr, self.pages)
+                    break
+                except Exception as e:
+                    if attempt == 0:
+                        print(f"[worker] {addr}: fetch failed {e} "
+                              f"-- retrying")
+                        await asyncio.sleep(3)
+                    else:
+                        print(f"[worker] {addr}: fetch failed {e}")
+            if txs is None:
                 continue
+            ok_idx.append(i)
             for tx in txs:
                 n_tx += 1
                 if self.delay:
@@ -161,17 +187,34 @@ class NonceClient:
                 except Exception:
                     continue
         await self.flush_sigs(records)
+        scanned = _coalesce(ok_idx, a["start"])
         await self._send({"op": "unit_done", "source": a["source"],
                           "start": a["start"], "end": a["end"],
-                          "addrs": len(addrs), "sigs": len(records),
-                          "txs": n_tx})
+                          "units": len(ok_idx), "sigs": len(records),
+                          "scanned": scanned, "txs": n_tx})
         r = await self._recv()
-        return len(addrs), len(records), n_tx, r
+        return len(ok_idx), len(records), n_tx, r
 
     async def run(self, max_units=None):
-        await self.connect()
-        units = 0
-        while max_units is None or units < max_units:
+        self._units = 0
+        while max_units is None or self._units < max_units:
+            try:
+                await self.connect()
+            except Exception as e:
+                print(f"[worker] connect failed: {e} -- retrying in 10s")
+                await asyncio.sleep(10)
+                continue
+            try:
+                await self._run_loop(max_units)
+                return
+            except (ConnectionError, asyncio.IncompleteReadError,
+                    BrokenPipeError, ConnectionResetError) as e:
+                print(f"[worker] connection lost ({e}) -- reconnecting")
+                self.source = None
+                await asyncio.sleep(3)
+
+    async def _run_loop(self, max_units):
+        while max_units is None or self._units < max_units:
             src = self.source
             if not src:
                 items = await self.sources()
@@ -196,8 +239,9 @@ class NonceClient:
                 return
             t0 = time.time()
             n_items, n_sig, n_tx, credit = await self.run_unit(a)
-            units += 1
-            print(f"[worker] unit {units}: {n_items} items, {n_tx} txs, "
+            self._units += 1
+            print(f"[worker] unit {self._units}: {n_items} items, "
+                  f"{n_tx} txs, "
                   f"{n_sig} sigs ({time.time()-t0:.0f}s) "
                   f"credited={credit.get('units')}")
             self.source = src   # stay pinned to this source

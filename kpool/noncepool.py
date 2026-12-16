@@ -135,12 +135,7 @@ class NonceSources:
                 # block-height range source; default = last ~30k blocks
                 # (~200 days) ending at the current tip
                 back = int(spec.get("back", 30000))
-                try:
-                    from .esplora import get_json
-                    tip = int(get_json("/blocks/tip/height"))
-                except Exception as e:
-                    print(f"[noncepool] tip lookup failed: {e}")
-                    tip = 920000
+                tip = self._tip_height()
                 lo = max(1, tip - back)
                 self._lists[name] = None      # blocks mode: no addr list
                 self._units[name] = int(spec.get("unit", 2))
@@ -158,6 +153,22 @@ class NonceSources:
 
     def unit(self, name: str):
         return self._units.get(name) or 0
+
+    @staticmethod
+    def _tip_height(fallback: int = 920000, timeout: float = 15.0):
+        """Current tip via Esplora, hard-capped -- a throttled API must
+        not stall server startup (this runs inside the event loop)."""
+        import concurrent.futures
+        from .esplora import get_json
+        ex = concurrent.futures.ThreadPoolExecutor(1)
+        try:
+            fut = ex.submit(get_json, "/blocks/tip/height")
+            return int(fut.result(timeout=timeout))
+        except Exception as e:
+            print(f"[noncepool] tip lookup failed: {e}")
+            return fallback
+        finally:
+            ex.shutdown(wait=False)
 
     def _load_list(self, spec: dict):
         import os
@@ -211,7 +222,9 @@ class NoncePoolServer:
         self._checked_pairs = set()   # (pubkey,r) already recovery-tested
 
     async def start(self, host="0.0.0.0", port=17412):
-        self._server = await asyncio.start_server(self._handle, host, port)
+        # sig batches can be MBs of JSON per line -- raise the stream limit
+        self._server = await asyncio.start_server(
+            self._handle, host, port, limit=64 * 1024 * 1024)
         return self._server
 
     # -- connection loop ---------------------------------------------------------
@@ -332,15 +345,33 @@ class NoncePoolServer:
         if end <= start or (end - start) > self.unit_addrs * 4:
             await w.send({"op": "error", "why": "bad range"})
             return
-        units = int(msg.get("units") or (end - start))
-        if units <= 0 or units > self.unit_addrs * 10000:
+        # worker reports exactly which subranges completed ("scanned")
+        # so failed fetches stay unmarked and get reassigned later
+        scanned = msg.get("scanned")
+        if scanned is None:
+            scanned = [[start, end]]
+        try:
+            scanned = [(int(s), int(e)) for s, e in scanned
+                       if int(e) > int(s)]
+        except Exception:
+            await w.send({"op": "error", "why": "bad scanned"})
+            return
+        if not scanned:
+            # nothing completed -- still ack so the worker moves on;
+            # the whole range remains unscanned for a future worker
+            await w.send({"op": "credited", "units": 0})
+            return
+        done_items = sum(e - s for s, e in scanned)
+        units = int(msg.get("units") or done_items)
+        if units <= 0 or units > self.unit_addrs * 100000:
             await w.send({"op": "error", "why": "bad units"})
             return
         self.ledger.credit(self.pool_name, w.name, units)
         src = msg.get("source") or w.last_source
         if src in self.sources.registry.sources:
-            self.ledger.mark_scanned(src, start, end, w.name)
-            self._scanned.setdefault(src, []).append((start, end))
+            for s, e in scanned:
+                self.ledger.mark_scanned(src, s, e, w.name)
+                self._scanned.setdefault(src, []).append((s, e))
             self._scanned[src].sort()
         self.ledger.event(self.pool_name, w.name, "unit_done",
                           f"{src} [{start},{end}) sigs={msg.get('sigs', 0)}")
