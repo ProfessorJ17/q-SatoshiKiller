@@ -1009,6 +1009,616 @@ class JavaMsGen:
         return _priv_from_bytes(bytes(b[:32]))
 
 
+# ------------------------------------------------------- more prng fams ---
+# Round 3: additional non-CSPRNG families with distinct state/output
+# behaviour vs what's already covered. All seeded by a 32-bit index
+# (which subsumes time/PID/uptime seeds) x 2 output packings unless noted.
+
+# -- .NET System.Random (subtractive Knuth RNG, MBIG=2^32) ---------------
+_DOTNET_MBIG = 1 << 32
+
+
+def _dotnet_stream(seed: int, nout: int):
+    seed_arr = [0] * 56
+    subtraction = (1 << 31) - 1 if seed == -(1 << 31) else abs(seed)
+    mj = 161803398 - subtraction
+    seed_arr[55] = mj
+    mk = 1
+    for i in range(1, 56):
+        ii = (21 * i) % 55
+        seed_arr[ii] = mk
+        mk = mj - mk
+        if mk < 0:
+            mk += _DOTNET_MBIG
+        mj = seed_arr[ii]
+    for _ in range(4):
+        for i in range(1, 56):
+            seed_arr[i] -= seed_arr[1 + (i + 30) % 55]
+            if seed_arr[i] < 0:
+                seed_arr[i] += _DOTNET_MBIG
+    inext, inextp = 0, 21
+    out = []
+    for _ in range(nout):
+        loc_i = (inext + 1) % 55
+        loc_p = (inextp + 1) % 55
+        ret = seed_arr[loc_i] - seed_arr[loc_p]
+        if ret < 0:
+            ret += _DOTNET_MBIG
+        seed_arr[loc_i] = ret
+        inext, inextp = loc_i, loc_p
+        out.append(ret)                    # 0..2^32-1
+    return out
+
+
+class DotNetGen:
+    """index -> (32-bit seed, packing) -> privkey.
+
+    Packings cover the two plausible NextBytes behaviours: one
+    InternalSample per byte (low byte) vs 4 LE bytes per sample."""
+    kind = "dotnet"
+    PACKS = 2
+
+    def space(self):
+        return (1 << 32) * self.PACKS
+
+    def candidate(self, i):
+        i = int(i)
+        pack = i % self.PACKS
+        seed = i // self.PACKS
+        outs = _dotnet_stream(seed if seed < (1 << 31)
+                              else seed - (1 << 32), 40)
+        if pack == 0:
+            # NextBytes: low byte of each InternalSample
+            b = bytes(o & 0xFF for o in outs[:32])
+        else:
+            b = b"".join((o & 0xFFFFFFFF).to_bytes(4, "little")
+                         for o in outs[:8])
+        return _priv_from_bytes(bytes(b[:32]))
+
+
+# -- drand48 / lrand48 / mrand48 (POSIX 48-bit LCG) ----------------------
+# X_{n+1} = (0x5DEECE66D * X_n + 0xB) mod 2^48; seed48 = (seed<<16)+0x330E.
+# Outputs modelled as the 32-bit value X>>16 (covers lrand48/mrand48
+# high-word usage and drand48 mantissa extraction).
+
+_DRAND_MULT = 0x5DEECE66D
+_DRAND_ADD = 0xB
+_DRAND_MASK = (1 << 48) - 1
+
+
+def _drand_stream(seed32: int, nout: int):
+    x = ((seed32 & 0xFFFFFFFF) << 16 | 0x330E) & _DRAND_MASK
+    out = []
+    for _ in range(nout):
+        x = (_DRAND_MULT * x + _DRAND_ADD) & _DRAND_MASK
+        out.append(x >> 16)               # top 32 bits of 48-bit state
+    return out
+
+
+class DrandGen:
+    """index -> (32-bit seed, packing) -> privkey. Space = 2^32 x 2."""
+    kind = "drand"
+    PACKS = 2
+
+    def space(self):
+        return (1 << 32) * self.PACKS
+
+    def candidate(self, i):
+        i = int(i)
+        pack = i % self.PACKS
+        seed = i // self.PACKS
+        outs = _drand_stream(seed, 8)
+        e = "little" if pack == 0 else "big"
+        b = b"".join((o & 0xFFFFFFFF).to_bytes(4, e) for o in outs)
+        return _priv_from_bytes(b)
+
+
+# -- splitmix64 ----------------------------------------------------------
+# state += 0x9E6779... wait golden gamma; z = mix(state). Used to seed
+# PCG, hashers, and "just give me randomness" code everywhere.
+
+_SM_GAMMA = 0x9E3779B97F4A7C15
+_SM_MASK = (1 << 64) - 1
+
+
+def _splitmix_stream(seed: int, nout: int):
+    s = seed & _SM_MASK
+    out = []
+    for _ in range(nout):
+        s = (s + _SM_GAMMA) & _SM_MASK
+        z = s
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _SM_MASK
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _SM_MASK
+        out.append((z ^ (z >> 31)) & _SM_MASK)
+    return out
+
+
+class SplitMixGen:
+    """index -> (32-bit seed, packing) -> privkey. Space = 2^32 x 2."""
+    kind = "splitmix"
+    PACKS = 2
+
+    def space(self):
+        return (1 << 32) * self.PACKS
+
+    def candidate(self, i):
+        i = int(i)
+        pack = i % self.PACKS
+        seed = i // self.PACKS
+        outs = _splitmix_stream(seed, 4)     # 4 x 64-bit = 32 bytes
+        b = b"".join(o.to_bytes(8, "little" if pack == 0 else "big")
+                     for o in outs)
+        return _priv_from_bytes(b)
+
+
+# -- PCG32 ---------------------------------------------------------------
+# state = 64-bit LCG (6364136223846793005, inc odd); output = xorshift/
+# rotate of old state. pcg32_srandom(initstate, initseq).
+
+_PCG_MULT = 6364136223846793005
+_PCG_MASK = (1 << 64) - 1
+
+
+def _pcg_stream(initstate: int, initseq: int, nout: int):
+    state = 0
+    inc = ((initseq << 1) | 1) & _PCG_MASK
+
+    def adv():
+        nonlocal state
+        old = state
+        state = (old * _PCG_MULT + inc) & _PCG_MASK
+        return old
+
+    adv()
+    state = (state + initstate) & _PCG_MASK
+    adv()
+    out = []
+    for _ in range(nout):
+        old = adv()
+        x = (((old >> 18) ^ old) >> 27) & 0xFFFFFFFF
+        r = old >> 59
+        out.append(((x >> r) | (x << ((-r) & 31))) & 0xFFFFFFFF)
+    return out
+
+
+class PcgGen:
+    """index -> (32-bit initstate, initseq variant, packing).
+
+    initseq variants: same-as-state and a fixed golden-ratio seq.
+    Space = 2^32 x 2 x 2."""
+    kind = "pcg"
+    SEQS = 2
+    PACKS = 2
+
+    def space(self):
+        return (1 << 32) * self.SEQS * self.PACKS
+
+    def candidate(self, i):
+        i = int(i)
+        pack = i % self.PACKS
+        i //= self.PACKS
+        sq = i % self.SEQS
+        seed = i // self.SEQS
+        seq = seed if sq == 0 else 0x9E3779B9
+        outs = _pcg_stream(seed, seq, 8)
+        e = "little" if pack == 0 else "big"
+        b = b"".join((o & 0xFFFFFFFF).to_bytes(4, e) for o in outs)
+        return _priv_from_bytes(b)
+
+
+# -- 64-bit LCGs ----------------------------------------------------------
+# MMIX (Knuth), PCG-LCG, and NR64 constants; 32-bit seed space (the
+# realistic seeding range for tools that took int seeds).
+
+_LCG64S = {
+    "mmix":  (6364136223846793005, 1442695040888963407),
+    "pcglcg": (6364136223846793005, 1),
+    "nr64":  (6364136223846793005, 11634580027462260723),
+}
+
+
+def _lcg64_stream(seed: int, mul: int, add: int, nout: int):
+    s = seed & _SM_MASK
+    out = []
+    for _ in range(nout):
+        s = (s * mul + add) & _SM_MASK
+        out.append(s >> 32)              # high 32 bits
+    return out
+
+
+class Lcg64Gen:
+    """index -> (32-bit seed, lcg64, extract) -> privkey.
+
+    Space = 2^32 x len(_LCG64S) x len(_EXTRACTS)."""
+    kind = "lcg64"
+
+    def space(self):
+        return (1 << 32) * len(_LCG64S) * len(_EXTRACTS)
+
+    def candidate(self, i):
+        i = int(i)
+        extr = i % len(_EXTRACTS)
+        i //= len(_EXTRACTS)
+        lgi = i % len(_LCG64S)
+        seed = i // len(_LCG64S)
+        mul, add = list(_LCG64S.values())[lgi]
+        outs = _lcg64_stream(seed, mul, add, 40)
+        return _priv_from_bytes(_EXTRACTS[extr](outs))
+
+
+# -- MT19937-64 -----------------------------------------------------------
+# std::mt19937_64: 312-word 64-bit state, different init/twist/temper than
+# mt32 -- a distinct stream even for the same seed.
+
+_MT64_N, _MT64_M = 312, 156
+_MT64_MASK = (1 << 64) - 1
+_MT64_MATRIX = 0xB5026F5AA96619E9
+_MT64_UM = 0xFFFFFFFF80000000
+_MT64_LM = 0x7FFFFFFF
+
+
+def _mt64_stream(seed: int, nout: int):
+    mt = [0] * _MT64_N
+    mt[0] = seed & _MT64_MASK
+    for i in range(1, _MT64_N):
+        mt[i] = (6364136223846793005 *
+                 (mt[i - 1] ^ (mt[i - 1] >> 62)) + i) & _MT64_MASK
+    idx = _MT64_N
+    out = []
+
+    def twist():
+        nonlocal idx
+        for i in range(_MT64_N):
+            y = (mt[i] & _MT64_UM) | (mt[(i + 1) % _MT64_N] & _MT64_LM)
+            mt[i] = mt[(i + _MT64_M) % _MT64_N] ^ (y >> 1)
+            if y & 1:
+                mt[i] ^= _MT64_MATRIX
+        idx = 0
+
+    while len(out) < nout:
+        if idx >= _MT64_N:
+            twist()
+        y = mt[idx]
+        idx += 1
+        y ^= (y >> 29) & 0x5555555555555555
+        y ^= (y << 17) & 0x71D67FFFEDA60000
+        y ^= (y << 37) & 0xFFF7EEE000000000
+        y ^= y >> 43
+        out.append(y & _MT64_MASK)
+    return out
+
+
+class Mt64Gen:
+    """index -> (32-bit seed, packing) -> privkey. Space = 2^32 x 2."""
+    kind = "mt64"
+    PACKS = 2
+
+    def space(self):
+        return (1 << 32) * self.PACKS
+
+    def candidate(self, i):
+        i = int(i)
+        pack = i % self.PACKS
+        seed = i // self.PACKS
+        outs = _mt64_stream(seed, 4)       # 4 x 64-bit = 32 bytes
+        b = b"".join(o.to_bytes(8, "little" if pack == 0 else "big")
+                     for o in outs)
+        return _priv_from_bytes(b)
+
+
+# -- Ruby Random (MT19937 init_by_array) ---------------------------------
+# Ruby seeds MT19937 via init_by_array(key[]) -- a DIFFERENT stream than
+# init_genrand for the same integer. Model: single-element key [seed].
+
+_MT_N = 624
+_MT_M = 397
+
+
+def _mt32_init_by_array(key):
+    mt = [0] * _MT_N
+    mt[0] = 19650218
+    for i in range(1, _MT_N):
+        mt[i] = (1812433253 * (mt[i - 1] ^ (mt[i - 1] >> 30)) + i) \
+            & 0xFFFFFFFF
+    i, j = 1, 0
+    for _ in range(max(_MT_N, len(key))):
+        mt[i] = ((mt[i] ^ ((mt[i - 1] ^ (mt[i - 1] >> 30)) * 1664525))
+                 + key[j] + j) & 0xFFFFFFFF
+        i += 1
+        j += 1
+        if i >= _MT_N:
+            mt[0] = mt[_MT_N - 1]
+            i = 1
+        if j >= len(key):
+            j = 0
+    for _ in range(_MT_N - 1):
+        mt[i] = ((mt[i] ^ ((mt[i - 1] ^ (mt[i - 1] >> 30)) * 1566083941))
+                 - i) & 0xFFFFFFFF
+        i += 1
+        if i >= _MT_N:
+            mt[0] = mt[_MT_N - 1]
+            i = 1
+    mt[0] = 0x80000000
+    return mt
+
+
+def _mt32_twist( mt, idx):
+    for i in range(_MT_N):
+        y = (mt[i] & 0x80000000) | (mt[(i + 1) % _MT_N] & 0x7FFFFFFF)
+        mt[i] = mt[(i + _MT_M) % _MT_N] ^ (y >> 1)
+        if y & 1:
+            mt[i] ^= 0x9908B0DF
+    return 0
+
+
+def _ruby_stream(seed: int, nout: int):
+    mt = _mt32_init_by_array([seed & 0xFFFFFFFF])
+    idx = _MT_N
+    out = []
+    while len(out) < nout:
+        if idx >= _MT_N:
+            idx = _mt32_twist(mt, idx)
+        y = mt[idx]
+        idx += 1
+        y ^= y >> 11
+        y ^= (y << 7) & 0x9D2C5680
+        y ^= (y << 15) & 0xEFC60000
+        y ^= y >> 18
+        out.append(y & 0xFFFFFFFF)
+    return out
+
+
+class RubyGen:
+    """index -> (32-bit seed, packing) -> privkey. Space = 2^32 x 2."""
+    kind = "ruby"
+    PACKS = 2
+
+    def space(self):
+        return (1 << 32) * self.PACKS
+
+    def candidate(self, i):
+        i = int(i)
+        pack = i % self.PACKS
+        seed = i // self.PACKS
+        outs = _ruby_stream(seed, 8)
+        e = "little" if pack == 0 else "big"
+        b = b"".join((o & 0xFFFFFFFF).to_bytes(4, e) for o in outs)
+        return _priv_from_bytes(b)
+
+
+# ----------------------------------------------------- hash/kdf extras ---
+# dsha: stronger-than-plain hash derivations brainwallet tools used:
+# double-SHA256 (Bitcoin-native habit), SHA-512, SHA3-256, RIPEMD-160
+# (padded). Wordlist-backed -> registered in sources.json.
+
+_DSHA_ALGOS = 4
+
+
+def _dsha_digest(algo: int, w: bytes) -> bytes:
+    if algo == 0:
+        return hashlib.sha256(hashlib.sha256(w).digest()).digest()
+    if algo == 1:
+        return hashlib.sha512(w).digest()
+    if algo == 2:
+        return hashlib.sha3_256(w).digest()
+    try:
+        return hashlib.new("ripemd160", w).digest().ljust(32, b"\x00")
+    except Exception:
+        return hashlib.sha256(w + b"ripemd-fallback").digest()
+
+
+class DshaGen:
+    """index -> (wordlist line, algo) -> privkey. Space = lines x 4."""
+    kind = "dsha"
+
+    def __init__(self, wordlist: str):
+        self.path = wordlist
+        self._loaded = False
+
+    def _load(self):
+        if self._loaded:
+            return
+        self._data, self._starts, self._ends = _load_wordlist(self.path)
+        self._loaded = True
+
+    def space(self):
+        self._load()
+        return len(self._starts) * _DSHA_ALGOS
+
+    def candidate(self, i):
+        self._load()
+        i = int(i)
+        algo = i % _DSHA_ALGOS
+        wi = (i // _DSHA_ALGOS) % len(self._starts)
+        w = self._data[self._starts[wi]:self._ends[wi]].rstrip(b"\r")
+        return _priv_from_bytes(_dsha_digest(algo, w))
+
+
+# -- PIN-length numeric passphrases ---------------------------------------
+# sha256 of zero-padded digit strings (PINs, birthdays-as-numbers people
+# actually type). Two algos: plain and +"bitcoin".
+
+_PIN_ALGOS = 2
+_PIN_LENGTHS = (4, 5, 6, 7, 8)
+
+
+def _pin_offsets():
+    offs = []
+    t = 0
+    for L in _PIN_LENGTHS:
+        offs.append((L, t, 10 ** L))
+        t += 10 ** L
+    return offs, t
+
+
+class PinGen:
+    """index -> (length, value, algo) -> SHA256 -> privkey.
+
+    Space = sum(10^L for L in 4..8) x 2 algos."""
+    kind = "pin"
+
+    def __init__(self):
+        self._offs = None
+
+    def _init(self):
+        if self._offs is None:
+            self._offs = _pin_offsets()
+
+    def space(self):
+        self._init()
+        return self._offs[1] * _PIN_ALGOS
+
+    def candidate(self, i):
+        self._init()
+        i = int(i)
+        algo = i % _PIN_ALGOS
+        j = i // _PIN_ALGOS
+        for L, base, cnt in self._offs[0]:
+            if j < base + cnt:
+                v = j - base
+                s = f"{v:0{L}d}".encode()
+                if algo == 1:
+                    s += b"bitcoin"
+                return _priv_from_bytes(hashlib.sha256(s).digest())
+        return None
+
+
+# -- keyboard walks ---------------------------------------------------------
+# sha256 of keyboard-pattern strings: rows, columns, diagonals, reverses,
+# number row, shifted-symbol variants. Tiny curated table.
+
+def _kb_strings():
+    rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm", "1234567890",
+            "1qaz2wsx", "qazwsx", "zaq12wsx", "!@#$%^&*()"]
+    outs = set()
+    for r in rows:
+        for s in (r, r[::-1], r.upper(), r.capitalize()):
+            outs.add(s)
+            outs.add(s + "123")
+            outs.add(s + "!")
+    # columns on qwerty
+    cols = ["qaz", "wsx", "edc", "rfv", "tgb", "yhn", "ujm",
+            "qwe", "asd", "zxc", "123", "456", "789", "0"]
+    for c in cols:
+        outs.add(c)
+        outs.add(c[::-1])
+    # common walks
+    for s in ("qazwsxedc", "1q2w3e4r", "q1w2e3r4", "zaq1xsw2",
+              "asdfghjkl;", "zxcvbnm,./", "qwerty123", "1qazxsw2"):
+        outs.add(s)
+        outs.add(s.upper())
+    return sorted(outs)
+
+
+_KB = None
+
+
+class KbWalkGen:
+    """index -> (kb string, algo) -> SHA256 -> privkey. Tiny."""
+    kind = "kb"
+    ALGOS = 2     # raw, +"123"
+
+    def space(self):
+        global _KB
+        if _KB is None:
+            _KB = _kb_strings()
+        return len(_KB) * self.ALGOS
+
+    def candidate(self, i):
+        global _KB
+        if _KB is None:
+            _KB = _kb_strings()
+        i = int(i)
+        algo = i % self.ALGOS
+        s = _KB[(i // self.ALGOS) % len(_KB)]
+        if algo == 1:
+            s += "123"
+        return _priv_from_bytes(hashlib.sha256(s.encode()).digest())
+
+
+# -- structured mnemonics ---------------------------------------------------
+# sha256 of human-structured BIP39-word sequences (NOT BIP39 seeds):
+# same-word x12, word x11 + "about", sequential wordlist indices.
+# Uses the bundled bip39_words.txt.
+
+_MN = None
+
+
+def _mn_strings():
+    global _MN
+    if _MN is not None:
+        return _MN
+    path = os.path.join(os.path.dirname(__file__), "bip39_words.txt")
+    words = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            w = line.strip()
+            if w:
+                words.append(w)
+    if len(words) != 2048:
+        raise RuntimeError(f"bip39_words.txt has {len(words)} words")
+    mns = []
+    for w in words:
+        mns.append(" ".join([w] * 12))
+        mns.append(" ".join([w] * 11 + ["about"]))
+    for i in range(2048):
+        mns.append(" ".join(words[(i + j) % 2048] for j in range(12)))
+    _MN = mns
+    return mns
+
+
+class MnemonicGen:
+    """index -> (mnemonic string, algo) -> SHA256 -> privkey. Tiny."""
+    kind = "mnemonic"
+    ALGOS = 1
+
+    def space(self):
+        return len(_mn_strings()) * self.ALGOS
+
+    def candidate(self, i):
+        i = int(i)
+        s = _mn_strings()[(i // self.ALGOS) % len(_mn_strings())]
+        return _priv_from_bytes(hashlib.sha256(s.encode()).digest())
+
+
+# -- calendar dates ----------------------------------------------------------
+# sha256 of common date-string formats for 1950-2030. People used
+# birthdays/anniversaries as "random" seeds.
+
+_DATE_FORMATS = ("%Y%m%d", "%Y-%m-%d", "%d%m%Y", "%m/%d/%Y")
+
+
+class DatesGen:
+    """index -> (date, format, algo) -> SHA256 -> privkey.
+
+    Space = valid dates x formats x 2 algos (raw, +"bitcoin")."""
+    kind = "dates"
+    ALGOS = 2
+
+    def __init__(self):
+        import datetime
+        self._dates = []
+        d = datetime.date(1950, 1, 1)
+        end = datetime.date(2030, 12, 31)
+        while d <= end:
+            self._dates.append(d)
+            d += datetime.timedelta(days=1)
+
+    def space(self):
+        return len(self._dates) * len(_DATE_FORMATS) * self.ALGOS
+
+    def candidate(self, i):
+        i = int(i)
+        algo = i % self.ALGOS
+        i //= self.ALGOS
+        fi = i % len(_DATE_FORMATS)
+        d = self._dates[(i // len(_DATE_FORMATS)) % len(self._dates)]
+        s = d.strftime(_DATE_FORMATS[fi]).encode()
+        if algo == 1:
+            s += b"bitcoin"
+        return _priv_from_bytes(hashlib.sha256(s).digest())
+
+
 # ------------------------------------------------------------- registry ----
 
 def build_generator(spec: dict):
@@ -1065,6 +1675,30 @@ def build_generator(spec: dict):
         if "t1" in spec:
             g.T1 = int(spec["t1"])
         return g
+    if kind == "dotnet":
+        return DotNetGen()
+    if kind == "drand":
+        return DrandGen()
+    if kind == "ruby":
+        return RubyGen()
+    if kind == "mt64":
+        return Mt64Gen()
+    if kind == "splitmix":
+        return SplitMixGen()
+    if kind == "pcg":
+        return PcgGen()
+    if kind == "lcg64":
+        return Lcg64Gen()
+    if kind == "dsha":
+        return DshaGen(spec["wordlist"])
+    if kind == "pin":
+        return PinGen()
+    if kind == "kb":
+        return KbWalkGen()
+    if kind == "mnemonic":
+        return MnemonicGen()
+    if kind == "dates":
+        return DatesGen()
     raise ValueError(f"unknown pattern kind {kind!r}")
 
 
@@ -1072,4 +1706,6 @@ def build_generator(spec: dict):
 DEFAULT_PATTERN_KINDS = ("mt32", "srand", "hex", "bip39mt",
                          "lcg", "xorshift", "java", "glibc", "bip39weak",
                          "mwc", "pad32", "bip39seq", "bip39pass", "kdf",
-                         "dev", "file", "java64")
+                         "dev", "file", "java64", "dotnet", "drand",
+                         "ruby", "mt64", "splitmix", "pcg", "lcg64",
+                         "dsha", "pin", "kb", "mnemonic", "dates")

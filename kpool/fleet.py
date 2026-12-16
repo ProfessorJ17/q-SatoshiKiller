@@ -50,6 +50,7 @@ SOURCE_KINDS = {
     "pat-pass-rockyou": ("pass", "rockyou.txt"),
     "pat-bip39pass-rockyou": ("bip39pass", "rockyou.txt"),
     "pat-kdf-rockyou": ("kdf", "rockyou.txt"),
+    "pat-dsha-rockyou": ("dsha", "rockyou.txt"),
 }
 
 

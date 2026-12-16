@@ -1,18 +1,49 @@
-{"sources": {
+{
+ "sources": {
   "pat-pass-rockyou": {
-    "url": "internal:rockyou-13924930x61",
-    "ranges": [["0", "849420730"]]
+   "url": "internal:rockyou-13924930x61",
+   "ranges": [
+    [
+     "0",
+     "849420730"
+    ]
+   ]
   },
   "pat-bip39pass-rockyou": {
-    "url": "internal:rockyou-13924930xbip39pass",
-    "ranges": [["0", "111399440"]]
+   "url": "internal:rockyou-13924930xbip39pass",
+   "ranges": [
+    [
+     "0",
+     "111399440"
+    ]
+   ]
   },
   "pat-kdf-rockyou": {
-    "url": "internal:rockyou-13924930xkdf6",
-    "ranges": [["0", "83549580"]]
+   "url": "internal:rockyou-13924930xkdf6",
+   "ranges": [
+    [
+     "0",
+     "83549580"
+    ]
+   ]
   },
   "pat-java64": {
-    "url": "internal:java-random-ms-2010-2026",
-    "ranges": [["0", "1009843200000"]]
+   "url": "internal:java-random-ms-2010-2026",
+   "ranges": [
+    [
+     "0",
+     "1009843200000"
+    ]
+   ]
+  },
+  "pat-dsha-rockyou": {
+   "url": "internal:rockyou-13924930xdsha4",
+   "ranges": [
+    [
+     "0",
+     "55699720"
+    ]
+   ]
   }
-}}
+ }
+}

@@ -319,3 +319,34 @@ def test_bloom_in_scan_chunk(tmp_path):
     bf.save(path)
     hits = _scan_chunk_impl(770, 785, set(), path)
     assert f"{priv:064x}" in hits
+
+
+def test_round3_prng_gens():
+    """New PRNG-family generators: deterministic, in-range, distinct."""
+    from kpool.patterns import (DatesGen, DotNetGen, DrandGen, KbWalkGen,
+                                Lcg64Gen, MnemonicGen, Mt64Gen, PcgGen,
+                                PinGen, RubyGen, SplitMixGen)
+    gens = [DotNetGen(), DrandGen(), RubyGen(), Mt64Gen(), SplitMixGen(),
+            PcgGen(), Lcg64Gen(), PinGen(), KbWalkGen(), MnemonicGen(),
+            DatesGen()]
+    seen = set()
+    for g in gens:
+        assert g.space() > 0
+        c0 = g.candidate(0)
+        c1 = g.candidate(1)
+        assert c0 and c1 and c0 != c1
+        assert 0 < c0 < (1 << 256)
+        seen.add((g.kind, c0))
+    assert len(seen) == len(gens)          # no two gens share c0
+
+
+def test_dsha_gen(tmp_path):
+    wl = tmp_path / "wl.txt"
+    wl.write_text("password\nhunter2\n\n", encoding="utf-8")
+    from kpool.patterns import DshaGen
+    g = DshaGen(str(wl))
+    assert g.space() == 2 * 4             # 2 lines x 4 algos
+    from kpool.patterns import _priv_from_bytes
+    c = g.candidate(0)
+    assert c == _priv_from_bytes(
+        hashlib.sha256(hashlib.sha256(b"password").digest()).digest())

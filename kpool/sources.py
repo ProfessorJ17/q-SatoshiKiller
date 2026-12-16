@@ -43,9 +43,12 @@ def _pattern_defaults() -> dict:
     NOT built in -- the space depends on the wordlist; register e.g.
     "pat-pass-rockyou" in sources.json with range [0, words x mutations).
     """
-    from .patterns import (Bip39MtGen, Bip39SeqGen, Bip39WeakGen, DevKeysGen,
-                           GlibcGen, HexPatGen, JavaGen, Lcg32Gen, MwcGen,
-                           Mt32Gen, Pad32Gen, SrandGen, XorShiftGen)
+    from .patterns import (Bip39MtGen, Bip39SeqGen, Bip39WeakGen, DatesGen,
+                           DevKeysGen, DotNetGen, DrandGen, GlibcGen,
+                           HexPatGen, JavaGen, KbWalkGen, Lcg32Gen,
+                           Lcg64Gen, MnemonicGen, Mt32Gen, Mt64Gen, MwcGen,
+                           Pad32Gen, PcgGen, PinGen,
+                           RubyGen, SrandGen, SplitMixGen, XorShiftGen)
     return {
         "pat-mt32": {
             "url": "internal:mt19937-32bit-seed",
@@ -98,6 +101,50 @@ def _pattern_defaults() -> dict:
         "pat-dev": {
             "url": "internal:hardcoded-dev-test-keys",
             "ranges": [["0", str(DevKeysGen().space())]],
+        },
+        "pat-dotnet": {
+            "url": "internal:dotnet-system-random",
+            "ranges": [["0", str(DotNetGen().space())]],
+        },
+        "pat-drand": {
+            "url": "internal:posix-drand48-32bit-seeds",
+            "ranges": [["0", str(DrandGen().space())]],
+        },
+        "pat-ruby": {
+            "url": "internal:ruby-random-mt-initbyarray",
+            "ranges": [["0", str(RubyGen().space())]],
+        },
+        "pat-mt64": {
+            "url": "internal:mt19937-64-32bit-seeds",
+            "ranges": [["0", str(Mt64Gen().space())]],
+        },
+        "pat-splitmix": {
+            "url": "internal:splitmix64-32bit-seeds",
+            "ranges": [["0", str(SplitMixGen().space())]],
+        },
+        "pat-pcg": {
+            "url": "internal:pcg32-32bit-seeds",
+            "ranges": [["0", str(PcgGen().space())]],
+        },
+        "pat-lcg64": {
+            "url": "internal:64bit-lcg-mmix-pcglcg-nr64",
+            "ranges": [["0", str(Lcg64Gen().space())]],
+        },
+        "pat-pin": {
+            "url": "internal:pin-passphrase-sha256",
+            "ranges": [["0", str(PinGen().space())]],
+        },
+        "pat-kb": {
+            "url": "internal:keyboard-walk-sha256",
+            "ranges": [["0", str(KbWalkGen().space())]],
+        },
+        "pat-mnemonic": {
+            "url": "internal:structured-bip39-mnemonic-sha256",
+            "ranges": [["0", str(MnemonicGen().space())]],
+        },
+        "pat-dates": {
+            "url": "internal:calendar-date-sha256",
+            "ranges": [["0", str(DatesGen().space())]],
         },
     }
 
