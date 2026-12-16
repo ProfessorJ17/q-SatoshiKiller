@@ -89,10 +89,12 @@ class ScanWorker:
 class ScanPoolServer:
     def __init__(self, ledger, sources: SourceRegistry,
                  unit_keys: int = 1 << 20, balance_fn=None,
-                 on_hit=None, pool_name: str = "scan"):
+                 on_hit=None, pool_name: str = "scan",
+                 controls=None):
         self.ledger = ledger
         self.sources = sources
         self.pool_name = pool_name
+        self.controls = controls
         self.unit_keys = unit_keys
         self.balance_fn = balance_fn or self._default_balance
         self.on_hit = on_hit or (lambda *a: None)
@@ -103,6 +105,15 @@ class ScanPoolServer:
         self._scanned = {}
         for name in sources.names():
             self._scanned[name] = sorted(self.ledger.scanned_ranges(name))
+        # phase: when set (controls.meta[pool_name]), ONLY this source is
+        # assigned -- the pool works one target at a time and auto-advances
+        # to the next enabled source on a hit or when the phase source is
+        # disabled/exhausted-of-enablement.
+        self.phase_source = None
+        if controls:
+            cand = controls.meta(pool_name)
+            if cand in sources.sources and controls.enabled(pool_name, cand):
+                self.phase_source = cand
 
     @staticmethod
     def _default_balance(address: str) -> int:
@@ -176,9 +187,78 @@ class ScanPoolServer:
         else:
             await w.send({"op": "error", "why": f"unknown op {op}"})
 
+    # -- phase management -------------------------------------------------------
+
+    @staticmethod
+    def _sort_key(name: str):
+        # pz-<n> sorts numerically; everything else lexically after
+        if name.startswith("pz-") and name[3:].isdigit():
+            return (0, int(name[3:]))
+        return (1, name)
+
+    def _enabled_ordered(self):
+        return sorted((n for n in self.sources.names()
+                       if not self.controls
+                       or self.controls.enabled(self.pool_name, n)),
+                      key=self._sort_key)
+
+    def _set_phase(self, name):
+        self.phase_source = name
+        if self.controls:
+            self.controls.set_meta(self.pool_name, name)
+
+    def _ensure_phase(self):
+        """Sync with persisted meta (admin may change the phase while the
+        server is running), then repair if the phase source vanished or
+        was disabled -- advance to the next enabled source or clear."""
+        if self.controls:
+            meta = self.controls.meta(self.pool_name)
+            if meta != self.phase_source:
+                self.phase_source = meta
+        if not self.phase_source:
+            return
+        if (self.phase_source in self.sources.sources
+                and (not self.controls
+                     or self.controls.enabled(self.pool_name,
+                                              self.phase_source))):
+            return
+        enabled = self._enabled_ordered()
+        if not enabled:
+            self._set_phase(None)
+            return
+        # next enabled after the old phase in sort order, wrapping
+        keys = [self._sort_key(n) for n in enabled]
+        old = self._sort_key(self.phase_source)
+        nxt = enabled[0]
+        for n, k in zip(enabled, keys):
+            if k > old:
+                nxt = n
+                break
+        self._set_phase(nxt)
+        print(f"[phase] {self.pool_name}: -> {nxt}")
+
+    def _advance_phase(self):
+        """Called on a hit: move to the next enabled source after the one
+        that just produced the hit."""
+        if not self.phase_source:
+            return
+        enabled = self._enabled_ordered()
+        if len(enabled) <= 1:
+            return
+        keys = [self._sort_key(n) for n in enabled]
+        try:
+            idx = keys.index(self._sort_key(self.phase_source))
+        except ValueError:
+            idx = -1
+        nxt = enabled[(idx + 1) % len(enabled)]
+        if nxt != self.phase_source:
+            self._set_phase(nxt)
+            print(f"[phase] {self.pool_name}: hit -> advance to {nxt}")
+
     # -- work assignment -----------------------------------------------------------
 
     def _source_status(self):
+        self._ensure_phase()
         out = []
         for name in self.sources.names():
             scanned = self._scanned.get(name, [])
@@ -186,12 +266,29 @@ class ScanPoolServer:
             out.append({"name": name,
                         "url": self.sources.sources[name]["url"],
                         "keys_scanned": done, "keys_total": total,
-                        "pct": (done / total * 100) if total else 0.0})
+                        "pct": (done / total * 100) if total else 0.0,
+                        "enabled": (self.controls.enabled(self.pool_name, name)
+                                    if self.controls else True),
+                        "active": (self.phase_source == name)})
         return out
 
     async def _assign(self, w: ScanWorker, source: str):
         if source not in self.sources.sources:
             await w.send({"op": "error", "why": "unknown source"})
+            return
+        if self.controls and not self.controls.enabled(self.pool_name, source):
+            # disabled via admin controls -- report as exhausted so patched
+            # workers exit cleanly; unpatched literal workers may roam
+            # (patched ones check the "disabled" flag and stay pinned)
+            await w.send({"op": "exhausted", "source": source,
+                          "disabled": True})
+            return
+        self._ensure_phase()
+        if self.phase_source and source != self.phase_source:
+            # phase mode: only the current target is served. Plain
+            # "exhausted" (no disabled flag) so patched workers follow the
+            # phase to the "active" source instead of exiting.
+            await w.send({"op": "exhausted", "source": source})
             return
         cur = self._cursors.get(source, 0)
         self._cursors[source] = cur + self.unit_keys
@@ -281,6 +378,7 @@ class ScanPoolServer:
         hid = self.ledger.record_hit(
             self.pool_name, f"key:{priv_hex[:16]}...", priv_hex,
             best_addr, best_bal, source=w.name)
+        self._advance_phase()
         self.on_hit(priv_hex, best_addr, best_bal, hid)
         # notify all connected workers that a hit occurred (no key!)
         for c in list(self._conns):

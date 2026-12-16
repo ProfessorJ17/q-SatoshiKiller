@@ -14,10 +14,12 @@ from .admin import AdminAPI
 from .monitor import BalanceMonitor
 from .sources import SourceRegistry
 from .scanserver import ScanPoolServer
+from .controls import Controls
 
 
 async def amain(args):
     ledger = make_ledger(args.ledger)
+    controls = Controls(args.controls_file or "controls.json")
     on_solution = lambda k: print(f"[solution] privkey = {k:064x}")
 
     # -- kangaroo pools: one assigner+dpstore per pubkey-exposed puzzle ----
@@ -69,7 +71,8 @@ async def amain(args):
     #    via WORK_REQ payload, empty = --puzzle default) -------------------
     server = PoolServer(puzzle, assigner, dpstore, ledger,
                         dp_bits=args.dp_bits, maintenance=args.maintenance,
-                        pools=pools, default_puzzle=args.puzzle)
+                        pools=pools, default_puzzle=args.puzzle,
+                        controls=controls)
 
     def _on_scan_hit(priv_hex, addr, sats, hid):
         print(f"[scanpool] HIT {addr} {sats} sats (found_key #{hid})")
@@ -82,7 +85,8 @@ async def amain(args):
         scan_sources = SourceRegistry(args.sources_file)
         scan_server = ScanPoolServer(ledger, scan_sources,
                                      unit_keys=args.scan_unit,
-                                     on_hit=_on_scan_hit)
+                                     on_hit=_on_scan_hit,
+                                     controls=controls)
 
     # -- puzzle-sweep pool (address-only puzzles, literal ranges) --------------
     puzzle_server = None
@@ -98,7 +102,8 @@ async def amain(args):
         puzzle_server = ScanPoolServer(ledger, puzzle_sources,
                                        unit_keys=args.scan_unit,
                                        on_hit=_on_scan_hit,
-                                       pool_name="puzzle")
+                                       pool_name="puzzle",
+                                       controls=controls)
 
     await server.start(args.host, args.port,
                        tls_cert=args.tls_cert, tls_key=args.tls_key)
@@ -107,8 +112,18 @@ async def amain(args):
           f"(TLS={'on' if args.tls_cert else 'off'})")
     print(f"[kpool] ledger={args.ledger or os.environ.get('KPOOL_LEDGER','sqlite')}")
 
+    def _catalog():
+        return {
+            "kangaroo": {str(n): True for n in pools},
+            "scan": ({n: True for n in scan_sources.names()}
+                     if scan_sources else {}),
+            "puzzle": ({n: True for n in puzzle_sources.names()}
+                       if puzzle_sources else {}),
+        }
+
     admin = AdminAPI(dpstore, ledger, host=args.admin_host,
-                     port=args.admin_port, monitor=monitor)
+                     port=args.admin_port, monitor=monitor,
+                     controls=controls, catalog=_catalog)
     if args.admin_port:
         admin.start()
 
@@ -162,6 +177,9 @@ def main():
                     help="keys per scan assignment unit")
     ap.add_argument("--sources-file", default=None,
                     help="JSON file with extra scan sources")
+    ap.add_argument("--controls-file", default=None,
+                    help="JSON file for pool on/off toggles "
+                         "(default controls.json)")
     ap.add_argument("--monitor-interval", type=float, default=300.0,
                     help="seconds between balance checks")
     args = ap.parse_args()

@@ -43,7 +43,8 @@ class PoolServer:
     def __init__(self, puzzle: dict, assigner, dpstore, ledger,
                  dp_bits: int = 24, maintenance: bool = False,
                  stats_interval: float = 30.0,
-                 pools: dict | None = None, default_puzzle: int | None = None):
+                 pools: dict | None = None, default_puzzle: int | None = None,
+                 controls=None):
         # pools: {puzzle_n: {"puzzle","assigner","dpstore"}} for multi-puzzle
         # serving; workers pick a puzzle via the WORK_REQ payload (ASCII
         # puzzle number, empty = default). Single-puzzle callers pass just
@@ -52,6 +53,7 @@ class PoolServer:
             pools = {puzzle["n"]: {"puzzle": puzzle, "assigner": assigner,
                                    "dpstore": dpstore}}
         self._pools = pools
+        self.controls = controls
         self.default_puzzle = default_puzzle or puzzle["n"]
         self.puzzle = puzzle
         self.assigner = assigner
@@ -221,6 +223,18 @@ class PoolServer:
                 sel = None
             conn.puzzle_n = sel if sel in self._pools else self.default_puzzle
         n, pool = self._pool_for(conn)
+        if self.controls and not self.controls.enabled("kangaroo", n):
+            # puzzle disabled via admin controls -- reject new work. The
+            # worker's in-flight window is unaffected; it only stops getting
+            # NEW assignments. MSG_ERROR 0x06 + close: the client logs the
+            # error and its reconnect loop will retry (and be refused again).
+            print(f"[work] {conn.worker} refused: kangaroo#{n} disabled")
+            await self._send_error(conn, 0x06)
+            try:
+                conn.writer.close()
+            except Exception:
+                pass
+            return
         try:
             a = pool["assigner"].assign(conn.worker)
         except Exception as e:

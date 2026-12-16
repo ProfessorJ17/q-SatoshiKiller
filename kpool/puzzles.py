@@ -60,6 +60,46 @@ def address_only_puzzles() -> dict:
     return {int(n): a for n, a in all_addr.items() if int(n) not in PUZZLES}
 
 
+def address_map() -> dict:
+    """{n: address} for all 160 puzzles from puzzle_addresses.json."""
+    import json, os
+    path = os.path.join(os.path.dirname(__file__),
+                        "puzzle_addresses.json")
+    return {int(n): a for n, a in json.load(open(path)).items()}
+
+
+def status_map() -> dict:
+    """{n: 'SOLVED'|'UNSOLVED'} parsed from puzzle_keys.txt.
+
+    The file has one row per puzzle in order (row n = puzzle n) with the
+    status in the third |-separated field. Looks in the cwd first (the
+    file lives next to ledger.db), then the package dir."""
+    import os
+    here = os.path.dirname(__file__)
+    candidates = [os.path.join(os.getcwd(), "puzzle_keys.txt"),
+                  os.path.join(here, "..", "puzzle_keys.txt"),
+                  os.path.join(here, "..", "..", "puzzle_keys.txt"),
+                  os.path.join(here, "puzzle_keys.txt")]
+    for path in candidates:
+        if not os.path.exists(path):
+            continue
+        out = {}
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for i, line in enumerate(f, 1):
+                    parts = [p.strip() for p in line.split("|")]
+                    if len(parts) < 4:
+                        continue
+                    s = parts[3].upper()
+                    out[i] = ("UNSOLVED" if "UNSOLVED" in s
+                              else "SOLVED" if "SOLVED" in s else "?")
+        except OSError:
+            continue
+        if len(out) >= 150:   # sanity: file covers ~all 160 puzzles
+            return out
+    return {}
+
+
 def puzzle_scan_sources() -> dict:
     """Source-registry entries for Pool 3: one literal range per
     address-only puzzle, named pz-<n>, covering [2^(n-1), 2^n)."""

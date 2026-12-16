@@ -42,6 +42,9 @@ class ScanClient:
         self.use_gpu = use_gpu
         self.pattern_spec = pattern_spec   # dict or None -> index-space mode
         self.bloom_path = bloom_path       # optional BloomFilter file
+        # explicit --source means the operator pinned this worker: on
+        # exhaustion/disable it exits instead of roaming to other sources
+        self._pinned = source is not None
         self._gpu = None
         self._reader = self._writer = None
 
@@ -102,6 +105,7 @@ class ScanClient:
         if self.pattern_spec:
             await self._check_pattern_space()
         units = 0
+        roams = 0   # consecutive source exhaustions without an assignment
         while True:
             if self.source:
                 await self._send({"op": "work", "source": self.source})
@@ -114,25 +118,49 @@ class ScanClient:
                     # literal-key workers (seq/GPU) must not consume pat-*
                     # index spaces -- those indices only mean something to
                     # the matching generator; scanning them as literal keys
-                    # would falsely mark pattern coverage as done
+                    # would falsely mark pattern coverage as done.
+                    # Also skip admin-disabled sources so auto-pick never
+                    # sends a worker into a source that will refuse it.
                     items = [i for i in items
-                             if not i["name"].startswith("pat-")]
+                             if not i["name"].startswith("pat-")
+                             and i.get("enabled", True)]
                 if not items:
                     print("[worker] no sources"); return
                 self.source = min(items, key=lambda i: i["pct"])["name"]
                 await self._send({"op": "work", "source": self.source})
             a = await self._recv_op("assignment", "exhausted", "error")
             if a.get("op") == "exhausted":
-                print(f"[worker] source {a.get('source')} exhausted")
-                if self.pattern_spec:
-                    # pattern generators are pinned to their index space --
-                    # don't wander onto a different source's ranges
+                print(f"[worker] source {a.get('source')} "
+                      f"{'disabled by admin' if a.get('disabled') else 'exhausted'}")
+                if a.get("disabled") or self.pattern_spec:
+                    # admin-disabled sources and pattern generators are
+                    # pinned -- exit cleanly, don't wander
+                    return
+                # phase-follow: the server may serve only one "active"
+                # source at a time; if ours was refused but another is
+                # active, switch to it and keep working
+                nxt = await self._active_source()
+                if nxt and nxt != self.source:
+                    print(f"[worker] following pool phase -> {nxt}")
+                    self.source = nxt
+                    self._pinned = True
+                    roams = 0
+                    continue
+                if self._pinned:
+                    # pinned to a source that isn't served right now
                     return
                 self.source = None
+                roams += 1
+                if roams > 500:
+                    # every reachable source is exhausted -- don't spin
+                    # forever hammering the server for assignments
+                    print("[worker] all sources exhausted; exiting")
+                    return
                 continue
             if a.get("op") != "assignment":
                 print(f"[worker] unexpected {a}"); return
             start, end = int(a["start"]), int(a["end"])
+            roams = 0
             print(f"[worker] assigned {a['source']} [{start},{end}) "
                   f"({a['keys']:,} keys)")
             hits = await self.scan_range(start, end, workers)
@@ -147,6 +175,18 @@ class ScanClient:
                 print(f"[worker] hit result: {hr}")
             if max_units and units >= max_units:
                 return
+
+    async def _active_source(self):
+        """Ask the server which source is phase-active (if any)."""
+        try:
+            await self._send({"op": "sources"})
+            s = await self._recv_op("sources", "error")
+            for it in s.get("items", []):
+                if it.get("active") and it.get("enabled", True):
+                    return it["name"]
+        except Exception:
+            pass
+        return None
 
     async def _check_pattern_space(self):
         """Warn if the local generator's space doesn't match the server

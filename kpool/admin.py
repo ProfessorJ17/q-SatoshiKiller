@@ -23,10 +23,14 @@ from urllib.parse import urlparse, parse_qs
 
 class AdminAPI:
     def __init__(self, dpstore, ledger, host="127.0.0.1", port=8080,
-                 monitor=None):
+                 monitor=None, controls=None, catalog=None):
         self.dpstore = dpstore
         self.ledger = ledger
         self.monitor = monitor
+        self.controls = controls
+        # catalog() -> {"kangaroo": {"140": True, ...}, "scan": {...},
+        #                "puzzle": {...}} enumerating controllable names
+        self.catalog = catalog or (lambda: {})
         self.host = host
         self.port = port
         self.token = os.environ.get("KPOOL_ADMIN_TOKEN", "")
@@ -107,6 +111,11 @@ class AdminAPI:
                     return self._json(200, {"hits": api.ledger.hit_shares()})
                 if path == "/admin/stats":
                     return self._json(200, api.dpstore.stats("", 0))
+                if path == "/admin/controls":
+                    return self._json(200, {"controls": api._controls_state(),
+                                            "phase": api._phase_state()})
+                if path == "/admin/puzzles":
+                    return self._json(200, {"puzzles": api._puzzle_status()})
                 if path == "/admin/monitor" and api.monitor:
                     targets, last = api.monitor.snapshot()
                     return self._json(200, {
@@ -119,7 +128,16 @@ class AdminAPI:
             def do_POST(self):
                 if not self._auth_ok():
                     return self._json(401, {"error": "unauthorized"})
-                parts = urlparse(self.path).path.strip("/").split("/")
+                path = urlparse(self.path).path
+                if path == "/admin/controls":
+                    try:
+                        n = int(self.headers.get("Content-Length") or 0)
+                        obj = json.loads(self.rfile.read(n) or b"{}")
+                    except Exception:
+                        return self._json(400, {"error": "bad json"})
+                    code, resp = api._controls_post_inner(obj)
+                    return self._json(code, resp)
+                parts = path.strip("/").split("/")
                 # /admin/solutions/{id}/reveal
                 if (len(parts) == 4 and parts[:2] == ["admin", "solutions"]
                         and parts[3] == "reveal"):
@@ -147,6 +165,86 @@ class AdminAPI:
         self._httpd = ThreadingHTTPServer((self.host, self.port), H)
         threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
         print(f"[admin] listening on http://{self.host}:{self.port}")
+
+    # -- pool controls ---------------------------------------------------------
+
+    def _phase_state(self):
+        """{pool: phase_source} for pools with a phase set."""
+        out = {}
+        if self.controls is None:
+            return out
+        for pool in self.catalog():
+            ph = self.controls.meta(pool)
+            if ph:
+                out[pool] = ph
+        return out
+
+    def _puzzle_status(self):
+        """[{n, address, status}] for all 160 puzzles -- lets the dashboard
+        show which targets are already broken before picking scans."""
+        try:
+            from . import puzzles
+            addrs = puzzles.address_map()
+            stats = puzzles.status_map()
+        except Exception:
+            return []
+        return [{"n": n, "address": addrs.get(n, ""),
+                 "status": stats.get(n, "?")}
+                for n in sorted(addrs)]
+
+    def _controls_state(self):
+        """{pool: {name: enabled}} for every controllable target."""
+        out = {}
+        for pool, names in self.catalog().items():
+            out[pool] = {
+                name: (self.controls.enabled(pool, name)
+                       if self.controls else True)
+                for name in names}
+        return out
+
+    def _controls_post_inner(self, obj: dict):
+        """Validate + apply {"pool","name","enabled"}; returns (code, dict)."""
+        if self.controls is None:
+            return 400, {"error": "controls not enabled on this server"}
+        pool = str(obj.get("pool", ""))
+        names = self.catalog().get(pool)
+        if names is None:
+            return 400, {"error": f"unknown pool {pool}"}
+        # phase form: {"pool": ..., "phase": "<source>"|null}
+        if "phase" in obj:
+            if self.controls is None:
+                return 400, {"error": "controls not enabled"}
+            ph = obj["phase"]
+            if ph is not None:
+                ph = str(ph)
+                if ph not in names:
+                    return 400, {"error": f"unknown phase {pool}:{ph}"}
+            self.controls.set_meta(pool, ph)
+            self.ledger.event("admin", "admin-api",
+                              f"phase {pool} -> {ph or '(cleared)'}")
+            return 200, {"pool": pool, "phase": ph,
+                         "phase_state": self._phase_state(),
+                         "controls": self._controls_state()}
+        # bulk form: {"pool": ..., "all": true|false}
+        if "all" in obj:
+            enabled = bool(obj["all"])
+            for name in names:
+                self.controls.set(pool, name, enabled)
+            self.ledger.event("admin", "admin-api",
+                              f"control {pool}:* "
+                              f"{'enabled' if enabled else 'disabled'}")
+            return 200, {"pool": pool, "all": enabled,
+                         "controls": self._controls_state()}
+        name = str(obj.get("name", ""))
+        enabled = bool(obj.get("enabled"))
+        if name not in names:
+            return 400, {"error": f"unknown control {pool}:{name}"}
+        self.controls.set(pool, name, enabled)
+        self.ledger.event("admin", "admin-api",
+                          f"control {pool}:{name} "
+                          f"{'enabled' if enabled else 'disabled'}")
+        return 200, {"pool": pool, "name": name, "enabled": enabled,
+                     "controls": self._controls_state()}
 
     def _firebase_admin_ok(self, id_token: str) -> bool:
         """Verify a Firebase ID token and check the email against
