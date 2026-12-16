@@ -113,7 +113,8 @@ class NonceSources:
         import os
         self.base_dir = base_dir or os.path.dirname(
             os.path.abspath(path)) or "."
-        self._lists = {}            # name -> [addresses]
+        self._lists = {}            # name -> [addresses] (None = blocks)
+        self._units = {}            # name -> optional unit override
         self.registry = SourceRegistry.__new__(SourceRegistry)
         self.registry.sources = {}
         specs = {}
@@ -130,12 +131,33 @@ class NonceSources:
                 "nonce-rich10000": {"file": "rich10000_addrs.txt"},
             }
         for name, spec in specs.items():
+            if spec.get("type") == "blocks":
+                # block-height range source; default = last ~30k blocks
+                # (~200 days) ending at the current tip
+                back = int(spec.get("back", 30000))
+                try:
+                    from .esplora import get_json
+                    tip = int(get_json("/blocks/tip/height"))
+                except Exception as e:
+                    print(f"[noncepool] tip lookup failed: {e}")
+                    tip = 920000
+                lo = max(1, tip - back)
+                self._lists[name] = None      # blocks mode: no addr list
+                self._units[name] = int(spec.get("unit", 2))
+                self.registry.add_source(
+                    name, spec.get("file", "blocks"),
+                    [[str(lo), str(tip)]])
+                continue
             addrs = self._load_list(spec)
             if not addrs:
                 continue
             self._lists[name] = addrs
+            self._units[name] = int(spec.get("unit", 0)) or None
             self.registry.add_source(name, spec.get("file", ""),
                                      [["0", str(len(addrs))]])
+
+    def unit(self, name: str):
+        return self._units.get(name) or 0
 
     def _load_list(self, spec: dict):
         import os
@@ -274,11 +296,11 @@ class NoncePoolServer:
             await w.send({"op": "exhausted", "source": source,
                           "disabled": True})
             return
+        unit = self.sources.unit(source) or self.unit_addrs
         cur = self._cursors.get(source, 0)
-        self._cursors[source] = cur + self.unit_addrs
+        self._cursors[source] = cur + unit
         gap = self.sources.next_assignment(
-            source, self._scanned.get(source, []), self.unit_addrs,
-            cursor=cur)
+            source, self._scanned.get(source, []), unit, cursor=cur)
         if gap is None:
             done, total = self.sources.coverage(
                 source, self._scanned.get(source, []))
@@ -290,9 +312,16 @@ class NoncePoolServer:
             return
         start, end = gap
         w.last_source = source
-        await w.send({"op": "assignment", "source": source,
-                      "start": start, "end": end,
-                      "addrs": self.sources.addresses(source, start, end)})
+        spec = self.sources.registry.sources[source]
+        is_blocks = self.sources._lists.get(source) is None
+        msg = {"op": "assignment", "source": source,
+               "start": start, "end": end}
+        if is_blocks:
+            msg["mode"] = "blocks"
+            msg["heights"] = list(range(start, end))
+        else:
+            msg["addrs"] = self.sources.addresses(source, start, end)
+        await w.send(msg)
 
     async def _unit_done(self, w: NonceWorker, msg: dict):
         try:
@@ -303,7 +332,10 @@ class NoncePoolServer:
         if end <= start or (end - start) > self.unit_addrs * 4:
             await w.send({"op": "error", "why": "bad range"})
             return
-        units = end - start
+        units = int(msg.get("units") or (end - start))
+        if units <= 0 or units > self.unit_addrs * 10000:
+            await w.send({"op": "error", "why": "bad units"})
+            return
         self.ledger.credit(self.pool_name, w.name, units)
         src = msg.get("source") or w.last_source
         if src in self.sources.registry.sources:

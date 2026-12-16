@@ -65,11 +65,41 @@ class NonceClient:
                 print(f"[worker] sigs rejected: {r}")
                 return
 
+    async def _block_txs(self, height: int):
+        """All txs in a block via Esplora (2 calls)."""
+        info = await asyncio.get_event_loop().run_in_executor(
+            None, nc._get, f"/block-height/{height}")
+        h = info["blockid"] if isinstance(info, dict) else info
+        return await asyncio.get_event_loop().run_in_executor(
+            None, nc._get, f"/block/{h}/txs")
+
     async def run_unit(self, a):
-        """Process one assignment; returns (n_addrs, n_sigs)."""
-        addrs = a["addrs"]
+        """Process one assignment; returns (n_items, n_sigs)."""
         records = []
         n_tx = 0
+        if a.get("mode") == "blocks":
+            for height in a["heights"]:
+                try:
+                    txs = await self._block_txs(height)
+                except Exception as e:
+                    print(f"[worker] block {height}: fetch failed {e}")
+                    continue
+                n_tx += len(txs)
+                for tx in txs:
+                    if self.delay:
+                        await asyncio.sleep(self.delay)
+                    try:
+                        records.extend(nc.tx_sig_records(
+                            tx, self._get_prev, addr=""))
+                    except Exception:
+                        continue
+            await self.flush_sigs(records)
+            await self._send({"op": "unit_done", "source": a["source"],
+                              "start": a["start"], "end": a["end"],
+                              "units": n_tx, "sigs": len(records),
+                              "txs": n_tx})
+            return n_tx, len(records), n_tx, await self._recv()
+        addrs = a["addrs"]
         for addr in addrs:
             try:
                 txs = await asyncio.get_event_loop().run_in_executor(
@@ -92,7 +122,7 @@ class NonceClient:
                           "addrs": len(addrs), "sigs": len(records),
                           "txs": n_tx})
         r = await self._recv()
-        return len(addrs), len(records), r
+        return len(addrs), len(records), n_tx, r
 
     async def run(self, max_units=None):
         await self.connect()
@@ -121,9 +151,9 @@ class NonceClient:
                 print(f"[worker] unexpected: {a}")
                 return
             t0 = time.time()
-            n_addr, n_sig, credit = await self.run_unit(a)
+            n_items, n_sig, n_tx, credit = await self.run_unit(a)
             units += 1
-            print(f"[worker] unit {units}: {n_addr} addrs, {n_tx} txs, "
+            print(f"[worker] unit {units}: {n_items} items, {n_tx} txs, "
                   f"{n_sig} sigs ({time.time()-t0:.0f}s) "
                   f"credited={credit.get('units')}")
             self.source = src   # stay pinned to this source

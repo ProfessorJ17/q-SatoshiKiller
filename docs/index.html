@@ -107,7 +107,8 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
 <h2>4 · Nonce pool (ECDSA signature reuse)</h2>
 <div class="card">
   <p>Workers pull transaction histories for target address lists
-  (rich-list dumps, puzzle addresses), extract every
+  (rich-list dumps, puzzle addresses) <b>or scan whole blocks</b>
+  (~2&nbsp;blocks/unit, every signature in them), extract every
   <code>(pubkey, r, s, sighash)</code> signature, and the server flags
   <b>duplicate <code>r</code> values</b> — reused signing nonces let it
   recover the private key algebraically. No watchlist or GPU needed;
