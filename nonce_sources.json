@@ -6,6 +6,7 @@
   "nonce-rich10000":{"file": "rich10000_addrs.txt"},
   "nonce-blocks":   {"type": "blocks", "back": 30000, "unit": 2},
   "nonce-blocks-hist": {"type": "blocks", "archival": true, "from": 1,
-                        "skip": 30000, "unit": 4}
+                        "skip": 30000, "unit": 4},
+  "nonce-mempool":   {"type": "mempool", "unit": 1}
  }
 }

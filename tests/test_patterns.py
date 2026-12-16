@@ -153,7 +153,7 @@ def test_mnemonic_from_entropy_vector():
 def test_bip39mt_space_determinism():
     from kpool.patterns import Bip39MtGen
     g = Bip39MtGen()
-    assert g.space() == (1 << 32) * 5 * 2
+    assert g.space() == (1 << 32) * 5 * 4
     k1, k2 = g.candidate(0), g.candidate(123456789)
     assert g.candidate(0) == k1
     assert 1 <= k1 < N and 1 <= k2 < N
@@ -236,7 +236,7 @@ def test_wordlist_gens(tmp_path):
     from kpool.patterns import (Bip39PassGen, KdfWeakGen,
                                 _bip39pass_mnemonics)
     bp = Bip39PassGen(str(wl))
-    assert bp.space() == 4 * 3 * 2
+    assert bp.space() == 4 * 3 * 4
     k = build_generator({"kind": "kdf", "wordlist": str(wl)})
     assert k.space() == 3 * 6
     for i in (0, 5, k.space() - 1):

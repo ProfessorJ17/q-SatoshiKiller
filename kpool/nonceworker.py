@@ -103,10 +103,55 @@ class NonceClient:
                 out.extend(page)
         return out
 
+    async def _mempool_txs(self, limit: int = 25):
+        """Recent unconfirmed txs from mempool.space (full-URL get_json
+        bypasses the Esplora base list). Returns list of tx dicts."""
+        from .esplora import get_json
+        loop = asyncio.get_event_loop()
+        r = await loop.run_in_executor(
+            None, get_json, "https://mempool.space/api/mempool/recent")
+        out = []
+        for item in (r or [])[:limit]:
+            tx = item if isinstance(item, dict) and "vin" in item else None
+            if tx is None:
+                tid = item.get("txid") if isinstance(item, dict) else item
+                if not tid:
+                    continue
+                try:
+                    tx = await loop.run_in_executor(
+                        None, nc._get, f"/tx/{tid}")
+                except Exception:
+                    continue
+            if tx and "vin" in tx:
+                out.append(tx)
+        return out
+
     async def run_unit(self, a):
         """Process one assignment; returns (n_items, n_sigs)."""
         records = []
         n_tx = 0
+        if a.get("mode") == "mempool":
+            try:
+                txs = await self._mempool_txs()
+            except Exception as e:
+                print(f"[worker] mempool poll failed: {e}")
+                txs = []
+            for tx in txs:
+                n_tx += 1
+                try:
+                    records.extend(nc.tx_sig_records(
+                        tx, self._get_prev, addr="mempool"))
+                except Exception:
+                    continue
+            await self.flush_sigs(records)
+            await asyncio.sleep(15)   # polite poll cadence
+            await self._send({"op": "unit_done", "source": a["source"],
+                              "start": a["start"], "end": a["end"],
+                              "units": n_tx, "sigs": len(records),
+                              "scanned": [[int(a["start"]),
+                                           int(a["end"])]],
+                              "txs": n_tx})
+            return 1, len(records), n_tx, await self._recv()
         if a.get("mode") == "blocks":
             loop = asyncio.get_event_loop()
             done_idx = []

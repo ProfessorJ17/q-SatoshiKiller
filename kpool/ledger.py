@@ -291,6 +291,15 @@ class SqliteLedger:
                 " WHERE pubkey=? AND r=? ORDER BY id",
                 (pubkey, r)).fetchall()
 
+    def nonce_pubkey_sigs(self, pubkey: str, limit: int = 500):
+        """All stored sig records for one pubkey (any r) -- used by the
+        related-nonce (k+/-c) check."""
+        with self._lock:
+            return self._db.execute(
+                "SELECT pubkey,r,s,z,txid,vin,addr,worker FROM nonce_sigs"
+                " WHERE pubkey=? ORDER BY id DESC LIMIT ?",
+                (pubkey, limit)).fetchall()
+
     def nonce_sig_total(self) -> int:
         with self._lock:
             return self._db.execute(
@@ -460,6 +469,9 @@ class FirestoreLedger:
         return 0
 
     def nonce_group(self, pubkey, r):
+        return []
+
+    def nonce_pubkey_sigs(self, pubkey, limit=500):
         return []
 
     def nonce_sig_total(self):

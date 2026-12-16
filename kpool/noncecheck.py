@@ -459,6 +459,83 @@ def recover_schnorr(sigs):
     return None
 
 
+def recover_related(sigs, max_c: int = 256, anchor_first: bool = False):
+    """Related-nonce recovery: k_b = k_a + c for small |c|.
+
+    Some faulty signers increment nonces by tiny constants instead of
+    reusing them exactly. For each pair we solve for d as a function of
+    c and test c in [-max_c, max_c].
+
+    ECDSA:  s*k = z + r*d  =>  k = (z + r*d)/s
+      d(c) = (c + z_a/s_a - z_b/s_b) / (r_b/s_b - r_a/s_a)
+    Schnorr: s = k + e*d  =>  k = s - e*d
+      d(c) = (s_a - s_b + c) / (e_a - e_b)
+
+    sigs: dicts {pubkey, r, s, z} -- z is the sighash int (ECDSA) or
+    BIP341 sighash int (schnorr). Schnorr sigs have len(pubkey)==64.
+    anchor_first=True tests only sigs[0] vs the rest (incremental pool
+    use); False tests all pairs (standalone analysis).
+    Returns (privkey int, offset c) or None.
+    """
+    schnorr = len(sigs[0]["pubkey"]) == 64
+    px = bytes.fromhex(sigs[0]["pubkey"]) if schnorr else None
+    if anchor_first:
+        # sigs[0] is the NEW record; only test it against the rest --
+        # stored-vs-stored pairs were already checked on arrival.
+        pairs = [(0, j) for j in range(1, len(sigs))]
+    else:
+        pairs = [(i, j) for i in range(len(sigs))
+                 for j in range(i + 1, len(sigs))]
+    for i, j in pairs:
+        a, b = sigs[i], sigs[j]
+        if a["r"] == b["r"] or a["s"] == b["s"]:
+            continue
+        if not a.get("z") or not b.get("z"):
+            continue
+        try:
+            if schnorr:
+                # related nonce => DIFFERENT r (different R points);
+                # e_i uses each sig's own R_x.
+                e_a = bip340_challenge(
+                    a["r"].to_bytes(32, "big"), px,
+                    a["z"].to_bytes(32, "big"))
+                e_b = bip340_challenge(
+                    b["r"].to_bytes(32, "big"), px,
+                    b["z"].to_bytes(32, "big"))
+                den = pow((e_a - e_b) % N, -1, N)
+                # d = (s_a - s_b + c) * den  -- linear in c
+                base = ((a["s"] - b["s"]) * den) % N
+                step = den
+            else:
+                ia = pow(a["s"], -1, N)
+                ib = pow(b["s"], -1, N)
+                num = (a["z"] * ia - b["z"] * ib) % N
+                den = pow((b["r"] * ib - a["r"] * ia) % N, -1, N)
+                # d = (c + num) * den
+                base = (num * den) % N
+                step = den
+        except (ValueError, OverflowError):
+            continue
+        for c in range(-max_c, max_c + 1):
+            d = (base + c * step) % N
+            if not (1 <= d < N):
+                continue
+            try:
+                if schnorr:
+                    if _xonly_pubkey(d) == px:
+                        return d, c
+                else:
+                    pk = PrivateKey(d.to_bytes(32, "big")).public_key
+                    comp = pk.format(compressed=True).hex()
+                    if comp == a["pubkey"] or \
+                            pk.format(compressed=False).hex() \
+                            == a["pubkey"]:
+                        return d, c
+            except Exception:
+                continue
+    return None
+
+
 # ---------------------------------------------------------------- main ----
 
 def _prev_fetcher(cache):
