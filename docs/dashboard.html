@@ -40,6 +40,10 @@
   .pzbtn.off{background:#161b22}
   .pzbtn.solved{opacity:.45;text-decoration:line-through}
   .ctlrow{padding:.1rem 0}
+  .ctlbtn{padding:.3rem .9rem;font-size:.85rem;border-radius:6px;
+    border:1px solid #30363d;cursor:pointer;font-weight:600}
+  .ctlbtn.on{background:#238636;border-color:#238636;color:#fff}
+  .ctlbtn.off{background:#21262d;color:#8b949e}
   details.ctl{margin-top:.5rem}
   details.ctl summary{cursor:pointer;color:#58a6ff;font-size:.9rem}
   pre.cmd{background:#0d1117;border:1px solid #30363d;border-radius:6px;
@@ -80,40 +84,11 @@
     <p class="muted">Kangaroo pool: use this address as collider's --worker.
     Scan pool: same address as the worker id in scanworker.</p>
   </div>
-  <div class="card">
-    <h3>Run a worker</h3>
-    <p class="muted">Four pools, one payout address. Ask the pool admin
-    for the current TCP endpoints (they change when tunnels restart).</p>
-    <p><span class="pooltag">kangaroo</span> GPU solver (collider) —
-      brute-forces puzzle private keys by kangaroo jumps.
-      <span class="pooltag">scan</span> CPU weak-key sweep — tries
-      low-entropy seeds &amp; patterns against the watchlist.
-      <span class="pooltag">puzzle</span> sequential range scan over
-      unsolved address-only puzzles.
-      <span class="pooltag">nonce</span> signature analyzer — pulls
-      address tx-histories and detects ECDSA nonce reuse (same r).</p>
-    <p class="muted">Setup: clone the repo, then
-      <code>pip install coincurve numpy</code> (Python 3.10+).</p>
-    <pre class="cmd"># scan pool (weak-key patterns)
-python -m kpool.scanworker --pool &lt;HOST:PORT&gt; --worker &lt;YOUR_BTC_ADDR&gt; \
-    --source pat-mt32 --watchlist watchlist.txt --workers 4
-
-# puzzle sweep (literal key ranges)
-python -m kpool.scanworker --pool &lt;HOST:PORT&gt; --worker &lt;YOUR_BTC_ADDR&gt; \
-    --source pz-71 --watchlist watchlist.txt
-
-# kangaroo pool (needs the collider client)
-collider --pool &lt;HOST:PORT&gt; --worker &lt;YOUR_BTC_ADDR&gt; --puzzle 140
-
-# nonce pool (signature / nonce-reuse analysis, no watchlist needed)
-python -m kpool.nonceworker --pool &lt;HOST:PORT&gt; --worker &lt;YOUR_BTC_ADDR&gt;</pre>
-    <p class="muted">Credits are proportional to keys scanned / DPs
-    accepted. On every hit the reward is split among workers active
-    since the previous hit.</p>
-  </div>
   <div id="poolBoards"></div>
-  <p class="muted">On each hit, only workers active since the previous
-  hit share the cut — the server snapshots eligible shares per hit.</p>
+  <p class="muted">*share = proportion of work done <b>since the last
+  hit</b> on that pool — it accumulates until a hit, then resets.
+  On each hit, only workers active since the previous hit share the
+  cut — the server snapshots eligible shares per hit.</p>
   <div class="card" id="adminCard" style="display:none">
     <h3>Admin</h3>
     <div id="adminFound"></div>
@@ -188,13 +163,23 @@ function ctlEnabled(pool, name){
 }
 
 // HTML injected into each pool card header. `pool` is the POOLS key.
+// master start/stop button: shows "stop" while anything is enabled,
+// "start" when the whole pool is off. Toggles every <pool>:* flag.
+function poolBtn(pool, allOn, on, total){
+  return `<button class="ctlbtn ${allOn ? 'on' : 'off'}" ` +
+    `onclick="setAllCtl('${pool}',${!allOn})">` +
+    `${allOn ? 'stop' : 'start'}</button> ` +
+    `<span class="muted">${allOn ? 'running' : 'stopped'} ` +
+    `(${on}/${total} on)</span>`;
+}
+
 function ctlHtml(pool){
   if (!IS_ADMIN || !CTL) return '';
   const c = CTL.controls || {};
   const m = ' <span class="muted" style="font-size:.85em">' +
             '(admin: changes apply live)</span>';
 
-  // kangaroo: ONE card for all puzzles. Master running/stopped toggles
+  // kangaroo: ONE card for all puzzles. Master start/stop toggles
   // every kangaroo:* flag; the dropdown enables/disables per puzzle.
   // ('kangaroo' leaderboard bucket = legacy workers on the default
   // puzzle — same kangaroo:140 flag.)
@@ -209,10 +194,7 @@ function ctlHtml(pool){
       `onchange="toggleCtl('kangaroo','${n}',this.checked)"> ` +
       `#${n}</label></div>`).join('');
     return m + `<br><span class="muted">pool:</span> ` +
-      `<select onchange="setAllCtl('kangaroo',this.value==='on')">` +
-      `<option value="off" ${allOn ? '' : 'selected'}>stopped</option>` +
-      `<option value="on" ${allOn ? 'selected' : ''}>running</option>` +
-      `</select> <span class="muted">(${on}/${items.length} on)</span>` +
+      poolBtn('kangaroo', allOn, on, items.length) +
       `<details class="ctl"><summary>puzzles</summary>` + rows +
       `</details>`;
   }
@@ -222,17 +204,21 @@ function ctlHtml(pool){
     if (!items.length) return '';
     const on = items.filter(([, e]) => e).length;
     const allOn = on === items.length;
-    const rows = items.map(([n, e]) =>
-      `<div class="ctlrow" data-name="${n}">` +
-      `<label style="font-weight:normal">` +
+    const phase = ((CTL.phase || {})[pool]) || '';
+    const rows = items.map(([n, e]) => {
+      const active = phase && n === phase;
+      return `<div class="ctlrow" data-name="${n}">` +
+      `<label style="font-weight:${active ? 'bold' : 'normal'}">` +
       `<input type="checkbox" ${e ? 'checked' : ''} ` +
       `onchange="toggleCtl('${pool}','${n}',this.checked)"> ` +
-      `${n}</label></div>`).join('');
+      `${active ? '● ' : ''}${n}</label></div>`;
+    }).join('');
+    const activeTxt = pool === 'scan'
+      ? `active: <b>${phase || '(none)'}</b> `
+      : `auto: least-covered source `;
     return m + `<br><span class="muted">pool:</span> ` +
-      `<select onchange="setAllCtl('${pool}',this.value==='on')">` +
-      `<option value="off" ${allOn ? '' : 'selected'}>stopped</option>` +
-      `<option value="on" ${allOn ? 'selected' : ''}>running</option>` +
-      `</select> ` +
+      poolBtn(pool, allOn, on, items.length) +
+      ` <span class="muted">${activeTxt}</span><br>` +
       `<details class="ctl"><summary>sources ` +
       `(${on}/${items.length} on)</summary>` +
       `<button onclick="setAllCtl('${pool}',true)">all on</button> ` +
@@ -271,15 +257,14 @@ function ctlHtml(pool){
     const cells = sorted.map(n => {
       const num = n.slice(3);
       const e = ctlEnabled('puzzle', n);
+      const active = n === phase;
       return `<button class="pzbtn ${e ? 'on' : 'off'}" data-name="${n}" ` +
-        `title="puzzle #${num}" ` +
+        `title="puzzle #${num}${active ? ' (active)' : ''}" ` +
+        `style="${active ? 'outline:2px solid #4caf50' : ''}" ` +
         `onclick="toggleCtl('puzzle','${n}',${!e})">#${num}</button>`;
     }).join('');
     return m + `<br><span class="muted">pool:</span> ` +
-      `<select onchange="setAllCtl('puzzle',this.value==='on')">` +
-      `<option value="off" ${allOn ? '' : 'selected'}>stopped</option>` +
-      `<option value="on" ${allOn ? 'selected' : ''}>running</option>` +
-      `</select> <span class="muted">(${on}/${items.length} on)</span><br>` +
+      poolBtn('puzzle', allOn, on, items.length) + `<br>` +
       `<span class="muted">active puzzle:</span> ` +
       `<select onchange="setPhase('puzzle',this.value || null)">${opts}` +
       `</select> <span class="muted">— served first; on a hit auto-` +
@@ -583,6 +568,7 @@ async function loadBoards(){
         const d = await adminFetch('/admin/leaderboard?pool=' + sp);
         if (Array.isArray(d.workers))
           rs = d.workers.map(w => ({addr: w.worker, units: w.units,
+                                    period_units: w.period_units,
                                     hits: w.hits}));
       } catch (e) {}
       if (!rs.length) {
@@ -595,8 +581,13 @@ async function loadBoards(){
       }
       for (const r of rs) {
         const k = r.addr || '?';
-        if (!byAddr[k]) byAddr[k] = {addr: k, units: 0, hits: 0, subs: {}};
+        if (!byAddr[k]) byAddr[k] = {addr: k, units: 0, punits: 0,
+                                    hits: 0, subs: {}};
         byAddr[k].units += r.units || 0;
+        // period_units = work since last hit (server zeroes it pool-wide
+        // on each hit). Fallback: firestore path lacks it -> use units.
+        byAddr[k].punits += (r.period_units != null
+                             ? r.period_units : (r.units || 0));
         byAddr[k].hits += (r.hits || 0);
         byAddr[k].subs[sp] = (byAddr[k].subs[sp] || 0) + (r.units || 0);
       }
@@ -604,6 +595,7 @@ async function loadBoards(){
     const rs = Object.values(byAddr)
       .sort((a, b) => b.units - a.units);
     const tot = rs.reduce((s,r)=>s+(r.units||0),0) || 1;
+    const ptot = rs.reduce((s,r)=>s+(r.punits||0),0);
     const col = pool === 'kangaroo' ? 'DPs'
               : pool === 'nonce' ? 'addrs scanned'
               : 'keys scanned';
@@ -619,11 +611,12 @@ async function loadBoards(){
       return `<tr><td>${i+1}</td><td>${r.addr}${mine}${subTxt}</td>` +
              `<td>${(r.units||0).toLocaleString()}</td>` +
              `<td>${r.hits||0}</td>` +
-             `<td>${((r.units||0)/tot*100).toFixed(3)}%</td></tr>`;
+             `<td>${ptot ? ((r.punits||0)/ptot*100).toFixed(3) : '0.000'}%` +
+             `</td></tr>`;
     }).join('');
     html += `<div class="card"><h3>${label}</h3>` + ctlHtml(pool) +
       `<table><thead><tr><th>#</th><th>worker</th><th>${col}</th>` +
-      `<th>hits</th><th>share</th></tr></thead><tbody>${rows ||
+      `<th>hits</th><th>share*</th></tr></thead><tbody>${rows ||
       '<tr><td colspan="5" class="muted">no workers yet</td></tr>'}` +
       `</tbody></table></div>`;
   }

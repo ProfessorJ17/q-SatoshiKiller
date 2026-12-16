@@ -194,14 +194,20 @@ class SqliteLedger:
     def leaderboard(self, pool: str, limit: int = 100):
         with self._lock:
             rows = self._db.execute(
-                "SELECT worker,units,hits,last_seen FROM workers "
-                "WHERE pool=? ORDER BY units DESC LIMIT ?",
+                "SELECT worker,units,period_units,hits,last_seen "
+                "FROM workers WHERE pool=? ORDER BY units DESC LIMIT ?",
                 (pool, limit)).fetchall()
             tot = self._db.execute(
                 "SELECT COALESCE(SUM(units),0) FROM workers WHERE pool=?",
                 (pool,)).fetchone()[0] or 1
-        return [{"worker": w, "units": u, "hits": h, "last_seen": ls,
-                 "share": u / tot} for w, u, h, ls in rows]
+            ptot = self._db.execute(
+                "SELECT COALESCE(SUM(period_units),0) FROM workers "
+                "WHERE pool=?", (pool,)).fetchone()[0]
+        return [{"worker": w, "units": u, "period_units": p, "hits": h,
+                 "last_seen": ls,
+                 "share": u / tot,
+                 "pshare": (p / ptot) if ptot else 0.0}
+                for w, u, p, h, ls in rows]
 
     # -- found keys (admin-only) -------------------------------------------------
 
@@ -403,10 +409,13 @@ class FirestoreLedger:
                 .order_by("units", direction="DESCENDING")
                 .limit(limit).stream())
         rows = [(d.to_dict().get("worker"), d.to_dict().get("units", 0),
+                 d.to_dict().get("period_units", 0),
                  d.to_dict().get("hits", 0)) for d in docs]
-        tot = sum(u for _, u, _ in rows) or 1
-        return [{"worker": w, "units": u, "hits": h, "share": u / tot}
-                for w, u, h in rows]
+        tot = sum(u for _, u, _, _ in rows) or 1
+        ptot = sum(p for _, _, p, _ in rows)
+        return [{"worker": w, "units": u, "period_units": p, "hits": h,
+                 "share": u / tot, "pshare": (p / ptot) if ptot else 0.0}
+                for w, u, p, h in rows]
 
     def found_keys(self):
         return [(d.id, d.to_dict().get("pool"), d.to_dict().get("ts"),
