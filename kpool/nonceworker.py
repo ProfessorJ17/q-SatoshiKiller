@@ -51,7 +51,11 @@ class NonceClient:
         await self.writer.drain()
 
     async def _recv(self):
-        line = await self.reader.readline()
+        try:
+            line = await asyncio.wait_for(
+                self.reader.readline(), timeout=600)
+        except asyncio.TimeoutError:
+            raise ConnectionError("recv timeout (server busy?)")
         if not line:
             raise ConnectionError("server closed")
         return json.loads(line)
@@ -290,7 +294,16 @@ class NonceClient:
                 print(f"[worker] unexpected: {a}")
                 return
             t0 = time.time()
-            n_items, n_sig, n_tx, credit = await self.run_unit(a)
+            try:
+                # hard cap: a hung urllib call (Windows socket timeouts
+                # don't cover every stall) must not freeze the worker
+                n_items, n_sig, n_tx, credit = await asyncio.wait_for(
+                    self.run_unit(a), timeout=1200)
+            except asyncio.TimeoutError:
+                print(f"[worker] unit timed out after 1200s -- "
+                      f"skipping (ranges stay unmarked)")
+                self.source = None
+                continue
             self._units += 1
             # zero-yield tracking: a unit with no txs AND no sigs means
             # fetches are failing -- back off this source for a while
@@ -335,6 +348,9 @@ def main():
                     help="sig records per sigs message")
     ap.add_argument("--max-units", type=int, default=None)
     args = ap.parse_args()
+    import faulthandler
+    faulthandler.enable()
+    faulthandler.dump_traceback_later(600, repeat=True)
     asyncio.run(_main(args))
 
 

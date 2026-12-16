@@ -33,6 +33,7 @@ Protocol (one JSON object per line):
 import asyncio
 import json
 import time
+from collections import deque
 
 from . import crypto
 from .ledger import SqliteLedger  # noqa: F401  (type clarity only)
@@ -227,10 +228,11 @@ class NonceSources:
 
 def _recover_related_bounded(sigs):
     """recover_related wrapper: returns (d, c) or None, never raises.
-    Caps pair count so a hot pubkey can't stall the event loop."""
+    Tightly bounded -- this runs per stored sig in a background sweep,
+    so a hot pubkey must not be able to stall anything."""
     try:
         from .noncecheck import recover_related
-        return recover_related(sigs[:33], max_c=256, anchor_first=True)
+        return recover_related(sigs[:17], max_c=128, anchor_first=True)
     except Exception:
         return None
 
@@ -253,6 +255,8 @@ class NoncePoolServer:
         self._server = None
         self._checked_pairs = set()   # (pubkey,r) already recovery-tested
         self._checked_rel = set()     # (pubkey,r,s) related-nonce tested
+        self._rel_queue = deque()     # pending related-nonce jobs
+        self._rel_task = None         # background sweep task
 
     async def start(self, host="0.0.0.0", port=17412):
         # sig batches can be MBs of JSON per line -- raise the stream limit
@@ -452,10 +456,10 @@ class NoncePoolServer:
                 self._checked_pairs.add((pub, r))
                 groups += 1
                 await self._try_recover(pub, r, rows)
-        # related-nonce check: new sigs vs everything stored under the
-        # same pubkey (k_b = k_a +/- c). Bounded: each (pubkey,r,s)
-        # tested once, stored sigs capped at 500.
-        rel = 0
+        # related-nonce check (k_b = k_a +/- c): enqueue for the
+        # background sweep -- a big sig batch must not stall sigs_ok.
+        # Each (pubkey,r,s) is tested once; queue is capped so a flood
+        # can't grow memory without bound.
         by_pub = {}
         for rec in clean:
             key = (rec["pubkey"], rec["r"], rec["s"])
@@ -463,6 +467,7 @@ class NoncePoolServer:
                 continue
             self._checked_rel.add(key)
             by_pub.setdefault(rec["pubkey"], []).append(rec)
+        queued = 0
         for pub, recs in by_pub.items():
             rows = await loop.run_in_executor(
                 None, self.ledger.nonce_pubkey_sigs, pub)
@@ -476,30 +481,49 @@ class NoncePoolServer:
                                    "z": int(z_, 16) if z_ else None})
                 except ValueError:
                     continue
-            new_sigs = []
             for rec in recs:
                 try:
-                    new_sigs.append({"pubkey": rec["pubkey"],
-                                     "r": int(rec["r"], 16),
-                                     "s": int(rec["s"], 16),
-                                     "z": int(rec["z"], 16)
-                                     if rec.get("z") else None})
-                except ValueError:
+                    ns = {"pubkey": rec["pubkey"],
+                          "r": int(rec["r"], 16),
+                          "s": int(rec["s"], 16),
+                          "z": int(rec["z"], 16)
+                          if rec.get("z") else None}
+                except (KeyError, ValueError):
                     continue
-            for ns in new_sigs:
                 cands = [s for s in stored
-                         if s["r"] != ns["r"] or s["s"] != ns["s"]]
+                         if s["r"] != ns["r"] or s["s"] != ns["s"]][:16]
                 if not cands:
                     continue
-                res = await loop.run_in_executor(
-                    None, _recover_related_bounded, [ns] + cands[:64])
-                if res is not None:
-                    d, c = res
-                    rel += 1
-                    await self._credit_recovery(
-                        d, pub, ns["r"], f"related-nonce c={c}")
+                if len(self._rel_queue) < 20000:
+                    self._rel_queue.append(([ns] + cands, pub))
+                    queued += 1
+        if queued and (self._rel_task is None
+                       or self._rel_task.done()):
+            self._rel_task = asyncio.ensure_future(self._rel_sweep())
         await w.send({"op": "sigs_ok", "inserted": inserted,
-                      "dup_groups": groups, "rel_groups": rel})
+                      "dup_groups": groups, "rel_queued": queued})
+
+    async def _rel_sweep(self):
+        """Drains the related-nonce queue in the background. Each job is
+        one new sig vs up to 16 stored sigs of the same pubkey; results
+        flow through the same server-side balance-checked credit path."""
+        loop = asyncio.get_event_loop()
+        while self._rel_queue:
+            sigs, pub = self._rel_queue.popleft()
+            try:
+                res = await loop.run_in_executor(
+                    None, _recover_related_bounded, sigs)
+            except Exception:
+                res = None
+            if res is not None:
+                d, c = res
+                try:
+                    await self._credit_recovery(
+                        d, pub, f"{sigs[0]['r']:064x}",
+                        f"related-nonce c={c}")
+                except Exception:
+                    pass
+            await asyncio.sleep(0)   # keep the loop responsive
 
     async def _try_recover(self, pubkey: str, r_hex: str, rows):
         """rows: [(pubkey,r,s,z,txid,vin,addr,worker), ...] same r."""
