@@ -26,12 +26,13 @@
 <body>
 <h1>⚡ kpool — Bitcoin puzzle pools</h1>
 <p class="muted">
-  Two pooled solvers, one ledger. <b>Kangaroo pool</b> attacks the
+  Three pooled solvers, one ledger. <b>Kangaroo pool</b> attacks the
   pubkey-exposed Bitcoin puzzle transactions (#140–#160) with a
   distributed Pollard's-kangaroo protocol. <b>Scan pool</b> sweeps
-  sequential/weak private-key ranges for addresses that still hold
-  unspent balances — privatekeys.pw-style, but pooled with persistent
-  memory so nobody double-scans.
+  low-entropy private-key spaces — sequential ranges, broken PRNGs,
+  weak passphrases — for addresses on the watchlist. <b>Puzzle sweep</b>
+  brute-forces the remaining address-only puzzles key-range by
+  key-range. Persistent coverage memory means nobody double-scans.
 </p>
 
 <div class="card warn">
@@ -50,7 +51,7 @@
 cd collider
 # build per its README (CPU build is fine to start)
 
-./collider --pool <b>2.tcp.ngrok.io:19988</b> --worker <b>YOUR_BTC_ADDRESS</b></pre>
+./collider --pool <b>HOST:PORT</b> --worker <b>YOUR_BTC_ADDRESS</b></pre>
   <p class="muted">Your worker id is a Bitcoin address you control —
   that's where your share of any prize goes.</p>
 </div>
@@ -62,50 +63,48 @@ cd collider
 cd q-SatoshiKiller
 pip install -r requirements.txt
 
-# CPU worker (~20k keys/s per process):
-python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
-    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt
+# weak-key pattern worker (server assigns uncovered index ranges
+# across ~30 generator families: MT19937, LCG, xorshift, java.util.Random,
+# glibc random, .NET System.Random, drand48, Ruby, PCG, splitmix,
+# BIP39 weak seeds, rockyou passphrases & more):
+python -m kpool.scanworker --pool <b>HOST:PORT</b> \
+    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
+    --pattern mt32 --workers 6
 
-# GPU worker (OpenCL; ~9M keys/s on GTX 1050 Ti):
-python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
-    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt --gpu
+# literal sequential ranges (seq-low / seq-high):
+python -m kpool.scanworker --pool <b>HOST:PORT</b> \
+    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
+    --source seq-low --workers 6
 
-# Seedscan workers (low-entropy keys -- brainwallets, broken PRNGs,
-# patterned keys; CPU only, same pool &amp; rewards):
-python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
-    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
-    --pattern mt32 --workers 6        # 32-bit-seed MT19937 (Milk Sad class)
-python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
-    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
-    --pattern srand --workers 6       # srand(time) wallets, 2009-2016
-python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
-    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
-    --pattern hex --workers 6         # patterned/constant keys
-python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
-    --worker <b>YOUR_BTC_ADDRESS</b> --pattern pass \
-    --wordlist rockyou.txt --source pat-pass-rockyou --workers 6</pre>
-  <p class="muted">Get <code>watchlist.txt</code> from the repo admin or
-  build it: <code>python tools/build_watchlist.py -o watchlist.txt</code>.
-  For very large watchlists (millions of addresses) build a Bloom filter
-  instead: <code>python tools/build_bloom.py addrs.txt -o bloom.bin</code>
-  then pass <code>--bloom bloom.bin</code> instead of <code>--watchlist</code>.
-  NVIDIA/AMD OpenCL drivers required for <code>--gpu</code>.</p>
+# GPU worker (OpenCL; ~9M keys/s on GTX 1050 Ti, literal ranges only):
+python -m kpool.scanworker --pool <b>HOST:PORT</b> \
+    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt --gpu</pre>
+  <p class="muted">The pool runs one source at a time ("phase") and
+  auto-advances when it finishes — workers pinned to a finished source
+  follow the phase automatically. Omit <code>--pattern</code>/<code>
+  --source</code> entirely to let the server pick for you. Get
+  <code>watchlist.txt</code> from the repo admin or build it:
+  <code>python tools/build_watchlist.py -o watchlist.txt</code>.
+  For very large watchlists build a Bloom filter instead:
+  <code>python tools/build_bloom.py addrs.txt -o bloom.bin</code>
+  then pass <code>--bloom bloom.bin</code>. NVIDIA/AMD OpenCL drivers
+  required for <code>--gpu</code>.</p>
 </div>
 
+<h2>3 · Puzzle sweep (address-only puzzles)</h2>
 <div class="card">
-  <h2>Pool 3 — puzzle sweep (address-only puzzles)</h2>
   <p>Sequential brute-force over puzzles <b>without</b> a published pubkey
   (kangaroo is impossible there). 155 sources <code>pz-&lt;n&gt;</code>,
   each covering the full key range <code>[2^(n-1), 2^n)</code>. Pick a
   puzzle with <code>--source pz-71</code> etc., or omit it to auto-join
   the least-covered one:</p>
-  <pre>python -m kpool.scanworker --pool <b>6.tcp.ngrok.io:24963</b>     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt     --gpu --source pz-135     # or --source pz-71, pz-120, ...</pre>
+  <pre>python -m kpool.scanworker --pool <b>HOST:PORT</b>     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt     --gpu --source pz-135     # or --source pz-71, pz-120, ...</pre>
   <p class="muted">Honest math: high puzzles have ~2^n-key ranges — this is
   a lottery-ticket sweep, not a feasible solve. Pool 1 (kangaroo) is the
   only pool with a real algorithmic shortcut.</p>
 </div>
 
-<h2>3 · Dashboard &amp; leaderboard</h2>
+<h2>4 · Dashboard &amp; leaderboard</h2>
 <div class="card">
   <p>Sign in with Google or email to see per-pool contribution %.
   Private keys are <b>never</b> visible to users — admin-only.</p>
@@ -121,7 +120,7 @@ python -m kpool.scanworker --pool <b>8.tcp.ngrok.io:20991</b> \
     <tr><td>Kangaroo</td><td>accepted distinguished points</td>
         <td>workers active since the previous hit split the prize
             ∝ their DPs in that period</td></tr>
-    <tr><td>Scan</td><td>keys scanned</td>
+    <tr><td>Scan / puzzle sweep</td><td>keys scanned</td>
         <td>same rule, per hit, per pool</td></tr>
   </table>
   <p class="muted">Period counters reset on every hit — if you join

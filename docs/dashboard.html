@@ -191,9 +191,14 @@ function ctlHtml(pool){
 
   // kangaroo-<n>: this card IS one puzzle -> a start/stop dropdown
   const km = pool.match(/^kangaroo-(\d+)$/);
-  if (km) {
-    const n = km[1], on = ctlEnabled('kangaroo', n);
-    return m + `<br><span class="muted">pool:</span> ` +
+  if (km || pool === 'kangaroo') {
+    // 'kangaroo' (legacy) = workers that don't send a puzzle selector;
+    // they land on the default puzzle, so this controls the same flag.
+    const n = km ? km[1] : '140';
+    const on = ctlEnabled('kangaroo', n);
+    const lbl = km ? '' : ' <span class="muted" style="font-size:.8em">' +
+                    '(default puzzle #140)</span>';
+    return m + lbl + `<br><span class="muted">pool:</span> ` +
       `<select onchange="setOneCtl('kangaroo','${n}',this.value==='on')">` +
       `<option value="off" ${on ? '' : 'selected'}>stopped</option>` +
       `<option value="on" ${on ? 'selected' : ''}>running</option>` +
