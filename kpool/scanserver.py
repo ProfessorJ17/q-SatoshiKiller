@@ -257,7 +257,24 @@ class ScanPoolServer:
 
     # -- work assignment -----------------------------------------------------------
 
+    def _archive_if_done(self, name: str):
+        """A source with no remaining gap is permanently finished -- mark
+        it disabled in controls so it stops being offered/assigned and
+        shows as off in the dashboard. scanned_ranges already prevents
+        double-scanning; this is bookkeeping, not coverage."""
+        if not self.controls or not self.controls.enabled(self.pool_name, name):
+            return
+        done, total = self.sources.coverage(name, self._scanned.get(name, []))
+        if total and done >= total:
+            self.controls.set(self.pool_name, name, False)
+            print(f"[archive] {self.pool_name}:{name} fully scanned "
+                  f"({done:,}/{total:,})")
+
     def _source_status(self):
+        # archive fully-scanned sources first so enabled/active flags
+        # below reflect the post-archive state (and phase can advance)
+        for name in self.sources.names():
+            self._archive_if_done(name)
         self._ensure_phase()
         out = []
         for name in self.sources.names():
@@ -295,6 +312,7 @@ class ScanPoolServer:
         gap = self.sources.next_assignment(
             source, self._scanned.get(source, []), self.unit_keys, cursor=cur)
         if gap is None:
+            self._archive_if_done(source)
             await w.send({"op": "exhausted", "source": source})
             return
         start, end = gap
