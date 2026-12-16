@@ -181,33 +181,46 @@ function ctlHtml(pool){
   const m = ' <span class="muted" style="font-size:.85em">' +
             '(admin: changes apply live)</span>';
 
-  // kangaroo-<n>: this card IS one puzzle -> a start/stop dropdown
-  const km = pool.match(/^kangaroo-(\d+)$/);
-  if (km || pool === 'kangaroo') {
-    // 'kangaroo' (legacy) = workers that don't send a puzzle selector;
-    // they land on the default puzzle, so this controls the same flag.
-    const n = km ? km[1] : '140';
-    const on = ctlEnabled('kangaroo', n);
-    const lbl = km ? '' : ' <span class="muted" style="font-size:.8em">' +
-                    '(default puzzle #140)</span>';
-    return m + lbl + `<br><span class="muted">pool:</span> ` +
-      `<select onchange="setOneCtl('kangaroo','${n}',this.value==='on')">` +
-      `<option value="off" ${on ? '' : 'selected'}>stopped</option>` +
-      `<option value="on" ${on ? 'selected' : ''}>running</option>` +
-      `</select>`;
+  // kangaroo: ONE card for all puzzles. Master running/stopped toggles
+  // every kangaroo:* flag; the dropdown enables/disables per puzzle.
+  // ('kangaroo' leaderboard bucket = legacy workers on the default
+  // puzzle — same kangaroo:140 flag.)
+  if (pool === 'kangaroo') {
+    const items = Object.entries(c.kangaroo || {});
+    const on = items.filter(([, e]) => e).length;
+    const allOn = items.length > 0 && on === items.length;
+    const rows = items.map(([n, e]) =>
+      `<div class="ctlrow" data-name="${n}">` +
+      `<label style="font-weight:normal">` +
+      `<input type="checkbox" ${e ? 'checked' : ''} ` +
+      `onchange="toggleCtl('kangaroo','${n}',this.checked)"> ` +
+      `#${n}</label></div>`).join('');
+    return m + `<br><span class="muted">pool:</span> ` +
+      `<select onchange="setAllCtl('kangaroo',this.value==='on')">` +
+      `<option value="off" ${allOn ? '' : 'selected'}>stopped</option>` +
+      `<option value="on" ${allOn ? 'selected' : ''}>running</option>` +
+      `</select> <span class="muted">(${on}/${items.length} on)</span>` +
+      `<details class="ctl"><summary>puzzles</summary>` + rows +
+      `</details>`;
   }
 
   if (pool === 'scan') {
     const items = Object.entries(c.scan || {});
     if (!items.length) return '';
     const on = items.filter(([, e]) => e).length;
+    const allOn = on === items.length;
     const rows = items.map(([n, e]) =>
       `<div class="ctlrow" data-name="${n}">` +
       `<label style="font-weight:normal">` +
       `<input type="checkbox" ${e ? 'checked' : ''} ` +
       `onchange="toggleCtl('scan','${n}',this.checked)"> ` +
       `${n}</label></div>`).join('');
-    return m + `<br><details class="ctl"><summary>sources ` +
+    return m + `<br><span class="muted">pool:</span> ` +
+      `<select onchange="setAllCtl('scan',this.value==='on')">` +
+      `<option value="off" ${allOn ? '' : 'selected'}>stopped</option>` +
+      `<option value="on" ${allOn ? 'selected' : ''}>running</option>` +
+      `</select> ` +
+      `<details class="ctl"><summary>sources ` +
       `(${on}/${items.length} on)</summary>` +
       `<button onclick="setAllCtl('scan',true)">all on</button> ` +
       `<button onclick="setAllCtl('scan',false)">all off</button> ` +
@@ -221,35 +234,45 @@ function ctlHtml(pool){
     const items = Object.entries(c.puzzle || {});
     if (!items.length) return '';
     const on = items.filter(([, e]) => e).length;
-    const sorted = Object.keys(Object.fromEntries(items))
-      .sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)));
+    const allOn = on === items.length;
     const phase = ((CTL.phase || {}).puzzle) || '';
+    // only UNSOLVED puzzles are offered -- solved ones can't pay out
+    const sorted = Object.keys(Object.fromEntries(items))
+      .filter(n => (PZSTATUS[n.slice(3)] || '?') !== 'SOLVED')
+      .sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)));
+    const onU = sorted.filter(n => ctlEnabled('puzzle', n)).length;
     // active-puzzle dropdown: '' = no phase (all enabled served)
-    const opts = [`<option value="" ${phase ? '' : 'selected'}>` +
+    const optList = [`<option value="" ${phase ? '' : 'selected'}>` +
                  `— no phase (all on) —</option>`].concat(
       sorted.map(n => {
         const num = n.slice(3);
-        const st = PZSTATUS[num];
-        const tag = st === 'SOLVED' ? ' ✓solved' : '';
         return `<option value="${n}" ${n === phase ? 'selected' : ''}>` +
-               `#${num}${tag}</option>`;
-      })).join('');
+               `#${num}</option>`;
+      }));
+    // keep the current phase selectable even if it went solved mid-run
+    if (phase && !sorted.includes(phase)) {
+      optList.push(`<option value="${phase}" selected>` +
+                   `#${phase.slice(3)} (current)</option>`);
+    }
+    const opts = optList.join('');
     const cells = sorted.map(n => {
       const num = n.slice(3);
       const e = ctlEnabled('puzzle', n);
-      const solved = (PZSTATUS[num] || '?') === 'SOLVED';
-      return `<button class="pzbtn ${e ? 'on' : 'off'} ` +
-        `${solved ? 'solved' : ''}" data-name="${n}" ` +
-        `title="puzzle #${num} — ${PZSTATUS[num] || 'unknown'}" ` +
-        `onclick="toggleCtl('puzzle','${n}',${!e})">` +
-        `#${num}${solved ? ' ✓' : ''}</button>`;
+      return `<button class="pzbtn ${e ? 'on' : 'off'}" data-name="${n}" ` +
+        `title="puzzle #${num}" ` +
+        `onclick="toggleCtl('puzzle','${n}',${!e})">#${num}</button>`;
     }).join('');
-    return m + `<br><span class="muted">active puzzle:</span> ` +
+    return m + `<br><span class="muted">pool:</span> ` +
+      `<select onchange="setAllCtl('puzzle',this.value==='on')">` +
+      `<option value="off" ${allOn ? '' : 'selected'}>stopped</option>` +
+      `<option value="on" ${allOn ? 'selected' : ''}>running</option>` +
+      `</select> <span class="muted">(${on}/${items.length} on)</span><br>` +
+      `<span class="muted">active puzzle:</span> ` +
       `<select onchange="setPhase('puzzle',this.value || null)">${opts}` +
       `</select> <span class="muted">— served first; on a hit auto-` +
       `advances to next enabled</span><br>` +
       `<details class="ctl"><summary>rotation targets ` +
-      `(${on}/${items.length} on)</summary>` +
+      `(${onU}/${sorted.length} unsolved on)</summary>` +
       `<button onclick="setAllCtl('puzzle',true)">all on</button> ` +
       `<button onclick="setAllCtl('puzzle',false)">all off</button> ` +
       `<input placeholder="filter (e.g. 7)" ` +
@@ -512,15 +535,13 @@ async function removeAddress(addr){
 }
 
 const POOLS = [
-  ['kangaroo-140', 'Kangaroo pool — puzzle #140'],
-  ['kangaroo-145', 'Kangaroo pool — puzzle #145'],
-  ['kangaroo-150', 'Kangaroo pool — puzzle #150'],
-  ['kangaroo-155', 'Kangaroo pool — puzzle #155'],
-  ['kangaroo-160', 'Kangaroo pool — puzzle #160'],
-  ['kangaroo',     'Kangaroo pool — legacy'],
+  ['kangaroo',     'Kangaroo pool — puzzles #140–#160'],
   ['scan',         'Scan pool — weak-key sources'],
   ['puzzle',       'Puzzle sweep — address-only puzzles'],
 ];
+// leaderboard sub-pools merged into the single kangaroo card
+const KANG_SUBS = ['kangaroo-140', 'kangaroo-145', 'kangaroo-150',
+                   'kangaroo-155', 'kangaroo-160', 'kangaroo'];
 
 async function loadBoards(){
   const myAddrs = new Set(
@@ -529,25 +550,46 @@ async function loadBoards(){
   const host = document.getElementById('poolBoards');
   let html = '';
   for (const [pool, label] of POOLS) {
-    let rs = [];
-    try {
-      const d = await adminFetch('/admin/leaderboard?pool=' + pool);
-      if (Array.isArray(d.workers))
-        rs = d.workers.map(w => ({addr: w.worker, units: w.units, hits: w.hits}));
-    } catch (e) {}
-    if (!rs.length) {
+    const subPools = pool === 'kangaroo' ? KANG_SUBS : [pool];
+    const byAddr = {};
+    for (const sp of subPools) {
+      let rs = [];
       try {
-        const snap = await db.collection('workers')
-          .where('pool', '==', pool).get();
-        snap.forEach(d => { const w = d.data();
-          rs.push({addr: w.worker || d.id, ...w}); });
+        const d = await adminFetch('/admin/leaderboard?pool=' + sp);
+        if (Array.isArray(d.workers))
+          rs = d.workers.map(w => ({addr: w.worker, units: w.units,
+                                    hits: w.hits}));
       } catch (e) {}
+      if (!rs.length) {
+        try {
+          const snap = await db.collection('workers')
+            .where('pool', '==', sp).get();
+          snap.forEach(d => { const w = d.data();
+            rs.push({addr: w.worker || d.id, ...w}); });
+        } catch (e) {}
+      }
+      for (const r of rs) {
+        const k = r.addr || '?';
+        if (!byAddr[k]) byAddr[k] = {addr: k, units: 0, hits: 0, subs: {}};
+        byAddr[k].units += r.units || 0;
+        byAddr[k].hits += (r.hits || 0);
+        byAddr[k].subs[sp] = (byAddr[k].subs[sp] || 0) + (r.units || 0);
+      }
     }
+    const rs = Object.values(byAddr)
+      .sort((a, b) => b.units - a.units);
     const tot = rs.reduce((s,r)=>s+(r.units||0),0) || 1;
     const col = pool.startsWith('kangaroo') ? 'DPs' : 'keys scanned';
+    const subLabel = sp => sp === 'kangaroo' ? 'legacy' :
+      '#' + sp.split('-')[1];
     const rows = rs.map((r,i)=>{
       const mine = myAddrs.has(r.addr) ? ' <b>(you)</b>' : '';
-      return `<tr><td>${i+1}</td><td>${r.addr}${mine}</td>` +
+      const subTxt = pool === 'kangaroo'
+        ? `<br><span class="muted" style="font-size:.8em">` +
+          Object.entries(r.subs).map(([s,u]) =>
+            `${subLabel(s)} ${(u||0).toLocaleString()}`).join(' · ') +
+          `</span>` : '';
+      return `<tr><td>${i+1}</td><td>${r.addr}${mine}${subTxt}</td>` +
              `<td>${(r.units||0).toLocaleString()}</td>` +
              `<td>${r.hits||0}</td>` +
              `<td>${((r.units||0)/tot*100).toFixed(3)}%</td></tr>`;
