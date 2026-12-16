@@ -70,7 +70,14 @@ def get_json(path: str, timeout: int = 20):
                                             context=tls) as r:
                     if idx is not None:
                         _last_good["i"] = idx
-                    return json.loads(r.read())
+                    body = r.read()
+                    try:
+                        return json.loads(body)
+                    except json.JSONDecodeError:
+                        # Esplora serves some endpoints (e.g.
+                        # /block-height/{h}) as text/plain scalars --
+                        # a bare 64-hex hash isn't valid JSON.
+                        return body.decode().strip()
             except Exception as e:
                 err = e
     raise err

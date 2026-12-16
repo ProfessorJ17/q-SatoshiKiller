@@ -66,18 +66,37 @@ class NonceClient:
                 return
 
     async def _block_txs(self, height: int):
-        """All txs in a block via Esplora (2 calls)."""
-        info = await asyncio.get_event_loop().run_in_executor(
+        """All txs in a block via Esplora. /block/{hash}/txs is paginated
+        (25/page) -- read tx_count from the header then page through."""
+        loop = asyncio.get_event_loop()
+        info = await loop.run_in_executor(
             None, nc._get, f"/block-height/{height}")
         h = info["blockid"] if isinstance(info, dict) else info
-        return await asyncio.get_event_loop().run_in_executor(
-            None, nc._get, f"/block/{h}/txs")
+        hdr = await loop.run_in_executor(None, nc._get, f"/block/{h}")
+        tx_count = int(hdr.get("tx_count", 0)) if isinstance(hdr, dict) else 0
+        # pages are independent -- fetch 4 at a time
+        sem = asyncio.Semaphore(4)
+        starts = list(range(0, tx_count, 25))
+
+        async def fetch_page(start):
+            async with sem:
+                return await loop.run_in_executor(
+                    None, nc._get, f"/block/{h}/txs/{start}")
+
+        pages = await asyncio.gather(*(fetch_page(s) for s in starts),
+                                     return_exceptions=True)
+        out = []
+        for page in pages:
+            if isinstance(page, list):
+                out.extend(page)
+        return out
 
     async def run_unit(self, a):
         """Process one assignment; returns (n_items, n_sigs)."""
         records = []
         n_tx = 0
         if a.get("mode") == "blocks":
+            loop = asyncio.get_event_loop()
             for height in a["heights"]:
                 try:
                     txs = await self._block_txs(height)
@@ -85,12 +104,37 @@ class NonceClient:
                     print(f"[worker] block {height}: fetch failed {e}")
                     continue
                 n_tx += len(txs)
+                # pre-fetch every referenced prev tx concurrently --
+                # serial per-input fetches would take ~30min/block
+                prev_ids = {vin["txid"] for tx in txs for vin in tx["vin"]
+                            if vin.get("txid") and
+                            vin["txid"] != "00" * 32}
+                sem = asyncio.Semaphore(8)
+
+                async def fetch_prev(t):
+                    async with sem:
+                        try:
+                            return t, await loop.run_in_executor(
+                                None, nc._get, f"/tx/{t}")
+                        except Exception:
+                            return t, None
+
+                ptxs = await asyncio.gather(
+                    *(fetch_prev(t) for t in prev_ids))
+                txmap = {t: tx for t, tx in ptxs if tx}
+
+                def get_prev(txid, vout):
+                    tx = txmap.get(txid)
+                    if not tx or not (0 <= vout < len(tx.get("vout", []))):
+                        return None
+                    v = tx["vout"][vout]
+                    return {"scriptpubkey": v["scriptpubkey"],
+                            "value": v["value"]}
+
                 for tx in txs:
-                    if self.delay:
-                        await asyncio.sleep(self.delay)
                     try:
                         records.extend(nc.tx_sig_records(
-                            tx, self._get_prev, addr=""))
+                            tx, get_prev, addr=""))
                     except Exception:
                         continue
             await self.flush_sigs(records)
