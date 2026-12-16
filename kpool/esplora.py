@@ -15,9 +15,15 @@ import time
 import urllib.request
 
 # Order matters: cheapest-to-trust first. All are read-only Esplora APIs.
+# Multiple independent operators = independent rate-limit buckets; the
+# client rotates on failure/429 and caches the last-good endpoint.
 _DEFAULT_BASES = [
     "https://blockstream.info/api",
+    "https://btc.qvapay.com/api",
     "https://mempool.mineracks.com/api",
+    "https://mempool.second.tech/api",
+    "https://mempool.bitaroo.net/api",
+    "https://mempool.bitcoin-21.org/api",
     "https://mempool.space/api",
     "https://mempool.emzy.de/api",
 ]
