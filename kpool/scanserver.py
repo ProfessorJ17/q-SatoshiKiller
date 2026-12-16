@@ -117,13 +117,8 @@ class ScanPoolServer:
 
     @staticmethod
     def _default_balance(address: str) -> int:
-        import urllib.request
-        url = f"https://mempool.space/api/address/{address}"
-        with urllib.request.urlopen(url, timeout=10) as r:
-            d = json.loads(r.read())
-        cs, ms = d.get("chain_stats", {}), d.get("mempool_stats", {})
-        return (cs.get("funded_txo_sum", 0) + ms.get("funded_txo_sum", 0)
-                - cs.get("spent_txo_sum", 0) - ms.get("spent_txo_sum", 0))
+        from .esplora import address_balance
+        return address_balance(address)
 
     async def start(self, host="0.0.0.0", port=17410):
         self._server = await asyncio.start_server(self._handle, host, port)

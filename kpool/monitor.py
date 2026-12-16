@@ -30,14 +30,8 @@ class BalanceMonitor:
 
     @staticmethod
     def _mempool_balance(address: str) -> int:
-        url = f"https://mempool.space/api/address/{address}"
-        with urllib.request.urlopen(url, timeout=10) as r:
-            d = json.loads(r.read())
-        cs = d.get("chain_stats", {})
-        ms = d.get("mempool_stats", {})
-        funded = cs.get("funded_txo_sum", 0) + ms.get("funded_txo_sum", 0)
-        spent = cs.get("spent_txo_sum", 0) + ms.get("spent_txo_sum", 0)
-        return funded - spent
+        from .esplora import address_balance
+        return address_balance(address)
 
     # -- API ---------------------------------------------------------------------
 

@@ -42,6 +42,10 @@
   .ctlrow{padding:.1rem 0}
   details.ctl{margin-top:.5rem}
   details.ctl summary{cursor:pointer;color:#58a6ff;font-size:.9rem}
+  pre.cmd{background:#0d1117;border:1px solid #30363d;border-radius:6px;
+    padding:.6rem .8rem;overflow-x:auto;font-size:.82rem;color:#a5d6ff}
+  .pooltag{display:inline-block;background:#1f6feb33;border:1px solid #1f6feb;
+    border-radius:10px;padding:.05rem .55rem;font-size:.75rem;margin-right:.4rem}
 </style>
 </head>
 <body>
@@ -75,6 +79,32 @@
     <ul id="addrList"></ul>
     <p class="muted">Kangaroo pool: use this address as collider's --worker.
     Scan pool: same address as the worker id in scanworker.</p>
+  </div>
+  <div class="card">
+    <h3>Run a worker</h3>
+    <p class="muted">Three pools, one payout address. Ask the pool admin
+    for the current TCP endpoints (they change when tunnels restart).</p>
+    <p><span class="pooltag">kangaroo</span> GPU solver (collider) —
+      brute-forces puzzle private keys by kangaroo jumps.
+      <span class="pooltag">scan</span> CPU weak-key sweep — tries
+      low-entropy seeds &amp; patterns against the watchlist.
+      <span class="pooltag">puzzle</span> sequential range scan over
+      unsolved address-only puzzles.</p>
+    <p class="muted">Setup: clone the repo, then
+      <code>pip install coincurve numpy</code> (Python 3.10+).</p>
+    <pre class="cmd"># scan pool (weak-key patterns)
+python -m kpool.scanworker --pool &lt;HOST:PORT&gt; --worker &lt;YOUR_BTC_ADDR&gt; \
+    --source pat-mt32 --watchlist watchlist.txt --workers 4
+
+# puzzle sweep (literal key ranges)
+python -m kpool.scanworker --pool &lt;HOST:PORT&gt; --worker &lt;YOUR_BTC_ADDR&gt; \
+    --source pz-71 --watchlist watchlist.txt
+
+# kangaroo pool (needs the collider client)
+collider --pool &lt;HOST:PORT&gt; --worker &lt;YOUR_BTC_ADDR&gt; --puzzle 140</pre>
+    <p class="muted">Credits are proportional to keys scanned / DPs
+    accepted. On every hit the reward is split among workers active
+    since the previous hit.</p>
   </div>
   <div id="poolBoards"></div>
   <p class="muted">On each hit, only workers active since the previous
