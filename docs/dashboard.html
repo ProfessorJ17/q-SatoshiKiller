@@ -625,6 +625,15 @@ async function loadBoards(){
   }
   host.innerHTML = html;
 }
+
+// live refresh: leaderboards every 15s; admin controls/tables too
+setInterval(async () => {
+  if (!auth.currentUser) return;
+  try { loadBoards(); } catch (e) {}
+  if (IS_ADMIN) {
+    try { await refreshCtl(); loadAdmin(); } catch (e) {}
+  }
+}, 15000);
 </script>
 </body>
 </html>
