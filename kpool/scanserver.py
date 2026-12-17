@@ -317,6 +317,14 @@ class ScanPoolServer:
                       "start": str(start), "end": str(end),
                       "keys": end - start})
 
+    def _unit_pool(self, src):
+        """Credit/hit pool for a unit. On the puzzle-sweep pool each
+        pz-<n> source is its own leaderboard pool so every puzzle has
+        an independent board and reward period. Other pools unchanged."""
+        if self.pool_name == "puzzle" and src and src.startswith("pz-"):
+            return src
+        return self.pool_name
+
     async def _unit_done(self, w: ScanWorker, msg: dict):
         try:
             start = int(msg["start"]); end = int(msg["end"])
@@ -327,13 +335,13 @@ class ScanPoolServer:
         if end <= start or (end - start) > self.unit_keys * 4:
             await w.send({"op": "error", "why": "bad range"})
             return
-        units = end - start
-        self.ledger.credit(self.pool_name, w.name, units)
         # Which source does this unit belong to? Pattern sources all use
         # overlapping [0, N) index spaces, so containment alone is
         # ambiguous -- trust the explicit source, then the worker's last
         # assignment, and only then fall back to range containment.
         src = msg.get("source") or w.last_source
+        units = end - start
+        self.ledger.credit(self._unit_pool(src), w.name, units)
         marked = False
         if src in self.sources.sources:
             if any(a <= start and end <= b
@@ -389,8 +397,9 @@ class ScanPoolServer:
             await w.send({"op": "hit_result", "ok": False,
                           "why": "no unspent balance"})
             return
+        hit_pool = self._unit_pool(msg.get("source") or w.last_source)
         hid = self.ledger.record_hit(
-            self.pool_name, f"key:{priv_hex[:16]}...", priv_hex,
+            hit_pool, f"key:{priv_hex[:16]}...", priv_hex,
             best_addr, best_bal, source=w.name)
         self._advance_phase()
         self.on_hit(priv_hex, best_addr, best_bal, hid)

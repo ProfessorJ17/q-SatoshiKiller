@@ -564,6 +564,18 @@ async function loadBoards(){
   const host = document.getElementById('poolBoards');
   let html = '';
   for (const [pool, label] of POOLS) {
+    if (pool === 'puzzle') {
+      // per-puzzle leaderboards: each pz-<n> is its own credit pool
+      const pzs = Object.keys(((CTL || {}).controls || {}).puzzle || {})
+        .sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)));
+      html += `<div class="card"><h3>${label}</h3>` + ctlHtml(pool) +
+        `<div class="muted" style="margin:.5rem 0 .3rem">` +
+        `per-puzzle board: <select id="pzsel" ` +
+        `onchange="pzPick(this.value)">` +
+        pzs.map(n => `<option value="${n}">${n}</option>`).join('') +
+        `</select></div><div id="pzboard"></div></div>`;
+      continue;
+    }
     const subPools = pool === 'kangaroo' ? KANG_SUBS : [pool];
     const byAddr = {};
     for (const sp of subPools) {
@@ -626,6 +638,45 @@ async function loadBoards(){
       `</tbody></table></div>`;
   }
   host.innerHTML = html;
+  window.__myAddrs = myAddrs;
+  initPzBoard();
+}
+
+// per-puzzle leaderboard: fetch /admin/leaderboard?pool=pz-<n>
+async function loadPzBoard(name){
+  const el = document.getElementById('pzboard');
+  if (!el) return;
+  let rs = [];
+  try {
+    const d = await adminFetch('/admin/leaderboard?pool=' + name);
+    if (Array.isArray(d.workers))
+      rs = d.workers.map(w => ({addr: w.worker, units: w.units,
+                                period_units: w.period_units,
+                                hits: w.hits}));
+  } catch (e) {}
+  const my = window.__myAddrs || new Set();
+  const tot = rs.reduce((s,r)=>s+(r.units||0),0) || 1;
+  const ptot = rs.reduce((s,r)=>s+(r.period_units != null
+                             ? r.period_units : (r.units||0)),0);
+  rs.sort((a,b)=>(b.units||0)-(a.units||0));
+  el.innerHTML = `<table><thead><tr><th>#</th><th>worker</th>` +
+    `<th>keys scanned</th><th>hits</th><th>share*</th></tr></thead>` +
+    `<tbody>${rs.map((r,i)=>`<tr><td>${i+1}</td>` +
+      `<td>${r.addr}${my.has(r.addr)?' <b>(you)</b>':''}</td>` +
+      `<td>${(r.units||0).toLocaleString()}</td><td>${r.hits||0}</td>` +
+      `<td>${ptot?(((r.period_units!=null?r.period_units:r.units)||0)` +
+      `/ptot*100).toFixed(3):'0.000'}%</td></tr>`).join('') ||
+      '<tr><td colspan="5" class="muted">no workers yet</td></tr>'}` +
+    `</tbody></table>`;
+}
+function pzPick(v){ localStorage.setItem('pzsel', v); loadPzBoard(v); }
+function initPzBoard(){
+  const sel = document.getElementById('pzsel');
+  if (!sel) return;
+  const saved = localStorage.getItem('pzsel');
+  if (saved && [...sel.options].some(o => o.value === saved))
+    sel.value = saved;
+  loadPzBoard(sel.value);
 }
 
 // live refresh: leaderboards every 15s; admin controls/tables too
