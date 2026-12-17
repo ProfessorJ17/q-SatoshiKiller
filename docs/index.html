@@ -44,6 +44,20 @@
   not because the EV is good.
 </div>
 
+<h2>0 · Clone the repo (all Python pools)</h2>
+<div class="card">
+  <p>One clone covers the <b>scan</b>, <b>puzzle sweep</b>,
+  <b>nonce</b>, and <b>web</b> pools — every worker below is a
+  <code>python -m kpool.*</code> command from this repo. Only the
+  kangaroo pool needs the separate C++ <code>collider</code> client.</p>
+  <pre>git clone https://github.com/ProfessorJ17/q-SatoshiKiller
+cd q-SatoshiKiller
+pip install -r requirements.txt   # coincurve, numpy, pyopencl, firebase-admin</pre>
+  <p class="muted">Workers need only <code>coincurve</code> in practice
+  (<code>pip install coincurve</code>); the rest is for the GPU path,
+  tests, and the Firebase ledger backend. Python 3.10+.</p>
+</div>
+
 <h2>1 · Join the kangaroo pool</h2>
 <div class="card">
   <p>Requires the open-source <code>collider</code> worker
@@ -59,12 +73,8 @@ cd collider
 
 <h2>2 · Join the scan pool</h2>
 <div class="card">
-  <p>Any machine with Python 3.10+:</p>
-  <pre>git clone https://github.com/ProfessorJ17/q-SatoshiKiller
-cd q-SatoshiKiller
-pip install -r requirements.txt
-
-# weak-key pattern worker (server assigns uncovered index ranges
+  <p>Any machine with Python 3.10+ (after the clone in step 0):</p>
+  <pre># weak-key pattern worker (server assigns uncovered index ranges
 # across ~34 generator families: MT19937, LCG, xorshift, java.util.Random,
 # glibc random, .NET System.Random, drand48, Ruby, PCG, splitmix,
 # V8 Math.random (xorshift128+), PHP mt_rand, Python random.seed,
@@ -116,8 +126,10 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
   spends), extract every <code>(pubkey, r, s, sighash)</code>
   signature, and the server flags
   <b>duplicate <code>r</code> values</b> — reused signing nonces let it
-  recover the private key algebraically. No watchlist or GPU needed;
-  it's network/API-bound:</p>
+  recover the private key algebraically — plus
+  <b>small-offset related nonces</b> (<code>k₂ = k₁ ± c</code>, ECDSA
+  and Schnorr) and a live <b>mempool watcher</b> for zero-conf reuse.
+  No watchlist or GPU needed; it's network/API-bound:</p>
   <pre>python -m kpool.nonceworker --pool <b>HOST:PORT</b> \
     --worker <b>YOUR_BTC_ADDRESS</b></pre>
   <p class="muted">Honest odds: the easy k-reuse bugs (Android
@@ -161,6 +173,8 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
         <td>same rule, per hit, per pool</td></tr>
     <tr><td>Nonce</td><td>addresses / txs scanned</td>
         <td>same rule, per hit, per pool</td></tr>
+    <tr><td>Web</td><td>keys extracted from site pages</td>
+        <td>same rule, per hit, per pool</td></tr>
   </table>
   <p class="muted">Period counters reset on every hit — if you join
   late you only earn on hits found after you started working. Found
@@ -171,12 +185,15 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
 <div class="card">
   <pre>pip install -r requirements.txt
 python -m kpool --puzzle 140 --port 17403 --scan-port 17410 \
-    --puzzle-scan-port 17411 --nonce-port 17412 --admin-port 8080
+    --puzzle-scan-port 17411 --nonce-port 17412 --web-port 17413 \
+    --nonce-sources-file nonce_sources.json \
+    --web-sources-file web_sources.json --admin-port 8080
 # expose raw TCP, e.g. ngrok (free) or cloudflared:
 ngrok tcp 17403
 ngrok tcp 17410
 ngrok tcp 17411
-ngrok tcp 17412</pre>
+ngrok tcp 17412
+ngrok tcp 17413</pre>
   <p class="muted">Full runbook: <a href="../KPOOL.md">KPOOL.md</a> in
   the repo. <b>Note:</b> the free ngrok endpoints above are ephemeral —
   they change whenever the tunnels restart; check this page or the repo
