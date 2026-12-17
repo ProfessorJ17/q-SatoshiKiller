@@ -191,7 +191,7 @@ function ctlHtml(pool){
       `</details>`;
   }
 
-  if (pool === 'scan' || pool === 'nonce' || pool === 'web') {
+  if (pool === 'scan' || pool === 'nonce' || pool === 'web' || pool === 'hnp') {
     const items = Object.entries(c[pool] || {});
     if (!items.length) return '';
     const on = items.filter(([, e]) => e).length;
@@ -532,6 +532,7 @@ const POOLS = [
   ['puzzle',       'Puzzle sweep — address-only puzzles'],
   ['nonce',        'Nonce pool — ECDSA k-reuse signatures'],
   ['web',          'Web pool — keyspace site scraping'],
+  ['hnp',          'Pool 6 — lattice/HNP nonce solver'],
 ];
 // leaderboard sub-pools merged into the single kangaroo card
 const KANG_SUBS = ['kangaroo-140', 'kangaroo-145', 'kangaroo-150',
@@ -582,6 +583,7 @@ async function loadBoards(){
     const ptot = rs.reduce((s,r)=>s+(r.punits||0),0);
     const col = pool === 'kangaroo' ? 'DPs'
               : pool === 'nonce' ? 'addrs scanned'
+              : pool === 'hnp' ? 'clusters'
               : 'keys scanned';
     const subLabel = sp => sp === 'kangaroo' ? 'legacy' :
       '#' + sp.split('-')[1];

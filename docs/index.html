@@ -26,7 +26,7 @@
 <body>
 <h1>⚡ kpool — Bitcoin puzzle pools</h1>
 <p class="muted">
-  Four pooled solvers plus a web-scraping pool, one ledger. <b>Kangaroo pool</b> attacks the
+  Six pooled solvers, one ledger. <b>Kangaroo pool</b> attacks the
   pubkey-exposed Bitcoin puzzle transactions (#140–#160) with a
   distributed Pollard's-kangaroo protocol. <b>Scan pool</b> sweeps
   low-entropy private-key spaces — sequential ranges, broken PRNGs,
@@ -55,7 +55,8 @@ cd q-SatoshiKiller
 pip install -r requirements.txt   # coincurve, numpy, pyopencl, firebase-admin</pre>
   <p class="muted">Workers need only <code>coincurve</code> in practice
   (<code>pip install coincurve</code>); the rest is for the GPU path,
-  tests, and the Firebase ledger backend. Python 3.10+.</p>
+  tests, the Firebase ledger backend, and the pool-6 lattice solver
+  (<code>pip install python-flint</code>). Python 3.10+.</p>
 </div>
 
 <h2>1 · Join the kangaroo pool</h2>
@@ -153,7 +154,33 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
   new deposits land on old addresses. Cheap to run, real keys.</p>
 </div>
 
-<h2>6 · Dashboard &amp; leaderboard</h2>
+<h2>6 · Pool 6 — lattice / biased-nonce solver (HNP)</h2>
+<div class="card">
+  <p>The strongest nonce lane. Exact <code>r</code>-reuse and
+  ±c offsets only catch <i>identical</i> nonces — but faulty signers
+  more often produce <b>biased</b> nonces (truncated keys, short RNG
+  outputs, zeroed top bits). Given ~5–50 signatures from one pubkey,
+  lattice reduction (LLL via <code>python-flint</code>/fplll) recovers
+  the private key algebraically — no exhaustive search.</p>
+  <p>It runs as a lane inside the nonce pool: workers connect to the
+  same port, the server hands out <b>signature clusters</b> (one
+  pubkey's stored sigs), and each completed cluster counts as one
+  unit on the <b>hnp</b> leaderboard. The server re-verifies every
+  claimed key against the pubkey and balance-checks before paying.</p>
+  <pre># join the hnp lane (auto-elects when it's the least-covered source,
+# or pin it explicitly):
+python -m kpool.nonceworker --pool <b>HOST:PORT</b> \
+  --worker <b>YOUR_BTC_ADDRESS</b> --source nonce-hnp
+
+# offline analysis of a ledger.db (no pool needed):
+python -m kpool.hnp --db ledger.db --top 20</pre>
+  <p class="muted">Requires <code>pip install python-flint</code> (pure
+  wheel, no compilation). Honest odds: biased nonces are far more
+  common than exact reuse — this is the highest-probability lane per
+  signature scanned — but still needs a signer bug to exist.</p>
+</div>
+
+<h2>7 · Dashboard &amp; leaderboard</h2>
 <div class="card">
   <p>Sign in with Google or email to see per-pool contribution %.
   Private keys are <b>never</b> visible to users — admin-only.</p>
@@ -174,6 +201,8 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
     <tr><td>Nonce</td><td>addresses / txs scanned</td>
         <td>same rule, per hit, per pool</td></tr>
     <tr><td>Web</td><td>keys extracted from site pages</td>
+        <td>same rule, per hit, per pool</td></tr>
+    <tr><td>HNP / lattice</td><td>pubkey clusters analyzed</td>
         <td>same rule, per hit, per pool</td></tr>
   </table>
   <p class="muted">Period counters reset on every hit — if you join

@@ -54,9 +54,15 @@ CREATE TABLE IF NOT EXISTS nonce_sigs(
     txid TEXT, vin INTEGER, addr TEXT, worker TEXT, ts REAL,
     UNIQUE(pubkey, r, s, txid, vin));
 CREATE INDEX IF NOT EXISTS idx_nonce_pub_r ON nonce_sigs(pubkey, r);
+CREATE INDEX IF NOT EXISTS idx_nonce_pubkey ON nonce_sigs(pubkey);
+CREATE TABLE IF NOT EXISTS nonce_hnp(
+    pubkey TEXT PRIMARY KEY, worker TEXT, ts REAL, privkey TEXT);
+CREATE TABLE IF NOT EXISTS nonce_pub_counts(
+    pubkey TEXT PRIMARY KEY, n INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS nonce_meta(k TEXT PRIMARY KEY, v TEXT);
 """
 
-POOLS = ("kangaroo", "scan", "puzzle", "nonce")
+POOLS = ("kangaroo", "scan", "puzzle", "nonce", "hnp")
 
 
 class SqliteLedger:
@@ -269,6 +275,7 @@ class SqliteLedger:
         (duplicates are ignored via the UNIQUE constraint)."""
         now = time.time()
         inserted = 0
+        bumped = {}
         with self._lock:
             for rec in records:
                 cur = self._db.execute(
@@ -279,7 +286,16 @@ class SqliteLedger:
                      rec.get("s", ""), rec.get("z", ""),
                      rec.get("txid", ""), rec.get("vin"),
                      rec.get("addr", ""), rec.get("worker", ""), now))
-                inserted += cur.rowcount
+                if cur.rowcount:
+                    inserted += 1
+                    if rec.get("z"):
+                        bumped[rec.get("pubkey", "")] = \
+                            bumped.get(rec.get("pubkey", ""), 0) + 1
+            for pub, n in bumped.items():
+                self._db.execute(
+                    "INSERT INTO nonce_pub_counts(pubkey,n) VALUES(?,?)"
+                    " ON CONFLICT(pubkey) DO UPDATE SET n=n+?",
+                    (pub, n, n))
             self._db.commit()
         return inserted
 
@@ -304,6 +320,49 @@ class SqliteLedger:
         with self._lock:
             return self._db.execute(
                 "SELECT COUNT(*) FROM nonce_sigs").fetchone()[0]
+
+    def _pub_counts_ready(self):
+        """One-time backfill of nonce_pub_counts from nonce_sigs.
+        Runs the expensive GROUP BY exactly once per database."""
+        row = self._db.execute(
+            "SELECT v FROM nonce_meta WHERE k='pub_counts'").fetchone()
+        if row:
+            return
+        self._db.execute(
+            "INSERT INTO nonce_pub_counts(pubkey,n)"
+            " SELECT pubkey, COUNT(*) FROM nonce_sigs"
+            " WHERE z IS NOT NULL AND z != '' GROUP BY pubkey"
+            " ON CONFLICT(pubkey) DO UPDATE SET n=excluded.n")
+        self._db.execute(
+            "INSERT OR REPLACE INTO nonce_meta(k,v)"
+            " VALUES('pub_counts','1')")
+        self._db.commit()
+
+    def nonce_pubkey_counts(self, min_count: int = 5):
+        """[(pubkey, sig_count)] for HNP cluster selection.
+        Served from the incrementally-maintained counts table -- the
+        first call pays a one-time backfill over nonce_sigs."""
+        with self._lock:
+            self._pub_counts_ready()
+            return self._db.execute(
+                "SELECT pubkey, n FROM nonce_pub_counts"
+                " WHERE n >= ? ORDER BY n DESC",
+                (min_count,)).fetchall()
+
+    def hnp_mark(self, pubkey: str, worker: str, privkey=None):
+        """Record that a pubkey cluster was lattice-analyzed."""
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO nonce_hnp(pubkey,worker,ts,privkey)"
+                " VALUES(?,?,?,?)",
+                (pubkey, worker, time.time(), privkey))
+            self._db.commit()
+
+    def hnp_done(self):
+        """set() of pubkeys already analyzed by the HNP lane."""
+        with self._lock:
+            return {r[0] for r in self._db.execute(
+                "SELECT pubkey FROM nonce_hnp")}
 
 
 class FirestoreLedger:
@@ -476,6 +535,15 @@ class FirestoreLedger:
 
     def nonce_sig_total(self):
         return 0
+
+    def nonce_pubkey_counts(self, min_count=5):
+        return []
+
+    def hnp_mark(self, pubkey, worker, privkey=None):
+        pass
+
+    def hnp_done(self):
+        return set()
 
 
 def gcf_increment(n):

@@ -112,10 +112,18 @@ class WebClient:
         await self.writer.drain()
 
     async def _recv(self):
-        line = await self.reader.readline()
-        if not line:
-            raise ConnectionError("server closed")
-        return json.loads(line)
+        # skip async hit_notice broadcasts so they can't desync the
+        # request/response stream (same pattern as scanworker._recv_op)
+        while True:
+            line = await self.reader.readline()
+            if not line:
+                raise ConnectionError("server closed")
+            msg = json.loads(line)
+            if msg.get("op") == "hit_notice":
+                print(f"[worker] HIT elsewhere: {msg.get('address')} "
+                      f"({msg.get('amount_sats'):,} sats)")
+                continue
+            return msg
 
     async def connect(self):
         self.reader, self.writer = await asyncio.open_connection(

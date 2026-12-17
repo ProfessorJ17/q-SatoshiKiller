@@ -156,6 +156,7 @@ async def amain(args):
                       if nonce_sources else {}),
             "web": ({n: True for n in web_sources.names()}
                     if web_sources else {}),
+            "hnp": {"nonce-hnp": True},
         }
 
     admin = AdminAPI(dpstore, ledger, host=args.admin_host,

@@ -257,6 +257,12 @@ class NoncePoolServer:
         self._checked_rel = set()     # (pubkey,r,s) related-nonce tested
         self._rel_queue = deque()     # pending related-nonce jobs
         self._rel_task = None         # background sweep task
+        self._hnp_done = set(
+            ledger.hnp_done() if hasattr(ledger, "hnp_done") else set())
+        self._hnp_inflight = {}       # pubkey -> assignment timestamp
+        # cluster counts are a full-table GROUP BY -- too slow for the
+        # event loop, so cache for 120s and refresh via executor only
+        self._hnp_cache = {"ts": 0.0, "rows": []}
 
     async def start(self, host="0.0.0.0", port=17412):
         # sig batches can be MBs of JSON per line -- raise the stream limit
@@ -305,12 +311,15 @@ class NoncePoolServer:
         elif w.name is None:
             await w.send({"op": "error", "why": "auth first"})
         elif op == "sources":
+            await self._hnp_refresh()
             await w.send({"op": "sources",
                           "items": self._source_status()})
         elif op == "work":
             await self._assign(w, msg.get("source", ""))
         elif op == "sigs":
             await self._sigs(w, msg)
+        elif op == "hnp_result":
+            await self._hnp_result(w, msg)
         elif op == "unit_done":
             await self._unit_done(w, msg)
         elif op == "stats":
@@ -336,9 +345,108 @@ class NoncePoolServer:
                         "pct": (done / total * 100) if total else 0.0,
                         "enabled": (self.controls.enabled(self.pool_name, name)
                                     if self.controls else True)})
+        # pool-6 lane: biased-nonce lattice clusters (pseudo-source)
+        elig = self._hnp_eligible()
+        hdone = len(self._hnp_done)
+        htot = hdone + len(elig)
+        out.append({"name": "nonce-hnp",
+                    "addrs_total": htot, "addrs_scanned": hdone,
+                    "pct": (hdone / htot * 100) if htot else 0.0,
+                    "enabled": (self.controls.enabled("hnp", "nonce-hnp")
+                                if self.controls else True)})
         return out
 
+    # -- pool 6: biased-nonce lattice lane --------------------------------------
+
+    HNP_MIN_SIGS = 5
+    HNP_MAX_SIGS = 48
+    HNP_CACHE_TTL = 120.0
+
+    async def _hnp_refresh(self):
+        """Refresh the cluster-count cache off the event loop. The
+        GROUP BY over nonce_sigs is a full index scan -- seconds on a
+        big table -- so it must never run inline."""
+        if time.time() - self._hnp_cache["ts"] < self.HNP_CACHE_TTL:
+            return
+        loop = asyncio.get_event_loop()
+        try:
+            rows = await loop.run_in_executor(
+                None, self.ledger.nonce_pubkey_counts, self.HNP_MIN_SIGS)
+        except Exception:
+            rows = self._hnp_cache["rows"]
+        self._hnp_cache = {"ts": time.time(), "rows": rows}
+
+    def _hnp_eligible(self):
+        """Pubkey clusters worth lattice analysis, biggest first."""
+        now = time.time()
+        busy = {p for p, t in self._hnp_inflight.items()
+                if now - t < 3600}
+        skip = self._hnp_done | busy
+        return [(pub, c) for pub, c in self._hnp_cache["rows"]
+                if len(pub) != 64 and pub not in skip]
+
+    async def _assign_hnp(self, w: NonceWorker):
+        if self.controls and not self.controls.enabled("hnp", "nonce-hnp"):
+            await w.send({"op": "exhausted", "source": "nonce-hnp",
+                          "disabled": True})
+            return
+        await self._hnp_refresh()
+        elig = self._hnp_eligible()
+        if not elig:
+            await w.send({"op": "exhausted", "source": "nonce-hnp"})
+            return
+        pub, _cnt = elig[0]
+        loop = asyncio.get_event_loop()
+        rows = await loop.run_in_executor(
+            None, self.ledger.nonce_pubkey_sigs, pub, self.HNP_MAX_SIGS)
+        sigs = [{"r": r, "s": s, "z": z}
+                for _p, r, s, z, _t, _v, _a, _w in rows]
+        self._hnp_inflight[pub] = time.time()
+        w.last_source = "nonce-hnp"
+        await w.send({"op": "assignment", "source": "nonce-hnp",
+                      "mode": "hnp", "pubkey": pub, "sigs": sigs,
+                      "unit_addrs": 1})
+
+    async def _hnp_result(self, w: NonceWorker, msg: dict):
+        pub = str(msg.get("pubkey") or "")
+        priv = msg.get("privkey")
+        self._hnp_inflight.pop(pub, None)
+        if pub:
+            self._hnp_done.add(pub)
+        d = None
+        if priv:
+            try:
+                d = int(str(priv), 16)
+            except (TypeError, ValueError):
+                d = None
+        # server-side verification: privkey must reproduce the pubkey
+        ok = False
+        if d is not None and len(pub) in (66, 130):
+            try:
+                from .hnp import verify_d
+                ok = verify_d(d, pub)
+            except Exception:
+                ok = False
+        try:
+            self.ledger.hnp_mark(pub, w.name,
+                                 f"{d:064x}" if ok else None)
+        except Exception:
+            pass
+        self.ledger.register_worker("hnp", w.name)
+        self.ledger.credit("hnp", w.name, 1)
+        self.ledger.event("hnp", w.name, "hnp_unit",
+                          f"{pub[:16]} sigs={msg.get('sigs', 0)}"
+                          f" bound={msg.get('bound')}"
+                          f"{' HIT' if ok else ''}")
+        if ok:
+            await self._credit_recovery(d, pub, "hnp", "hnp-lattice",
+                                        pool="hnp")
+        await w.send({"op": "hnp_ok", "units": 1})
+
     async def _assign(self, w: NonceWorker, source: str):
+        if source == "nonce-hnp":
+            await self._assign_hnp(w)
+            return
         if source not in self.sources.registry.sources:
             await w.send({"op": "error", "why": "unknown source"})
             return
@@ -551,9 +659,10 @@ class NoncePoolServer:
         await self._credit_recovery(d, pubkey, r_hex, "dup-r")
 
     async def _credit_recovery(self, d: int, pubkey: str,
-                               r_hex: str, kind: str):
+                               r_hex: str, kind: str, pool=None):
         """Shared tail: dedupe -> derive addrs -> balance check ->
         record_hit -> broadcast. Server-side, unforgeable."""
+        pool = pool or self.pool_name
         schnorr = len(pubkey) == 64
         priv_hex = f"{d:064x}"
         if self.ledger.privkey_recorded(priv_hex):
@@ -580,12 +689,12 @@ class NoncePoolServer:
             if bal > best_bal:
                 best_addr, best_bal = a, bal
         self.ledger.event(
-            self.pool_name, "server", "nonce_recovered",
+            pool, "server", "nonce_recovered",
             f"{kind} pub={pubkey[:20]} bal={best_bal} addr={best_addr}")
         if not best_addr or best_bal <= 0:
             return
         hid = self.ledger.record_hit(
-            self.pool_name, f"nonce:{pubkey[:16]}...", priv_hex,
+            pool, f"nonce:{pubkey[:16]}...", priv_hex,
             best_addr, best_bal, source=kind)
         self.on_hit(priv_hex, best_addr, best_bal, hid)
         for c in list(self._conns):
