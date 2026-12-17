@@ -3,63 +3,193 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>kpool — join the Bitcoin puzzle pools</title>
+<title>Ultimate Bitcoin Cracker — Satoshi's Puzzle &amp; Weak-Key Pools</title>
 <style>
-  :root{--bg:#0d1117;--card:#161b22;--bd:#30363d;--tx:#e6edf3;--mut:#8b949e;--grn:#3fb950;--blu:#58a6ff}
+  :root{
+    --bg:#0b0f14;--bg2:#0f141b;--card:#131a22;--card2:#182130;
+    --bd:#26303d;--bd2:#33445a;--tx:#e8eef5;--mut:#8b98a9;
+    --grn:#3fd68f;--blu:#5aa9ff;--amb:#f0b429;--red:#ff6b6b;
+    --mono:ui-monospace,Consolas,monospace;
+  }
   *{box-sizing:border-box}
-  body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--tx);max-width:860px;margin:0 auto;padding:2rem 1rem;line-height:1.55}
-  h1{border-bottom:1px solid var(--bd);padding-bottom:.5rem}
-  h2{margin-top:2rem}
-  .card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:1.2rem;margin:1rem 0}
-  pre{background:#0d1117;border:1px solid var(--bd);border-radius:8px;padding:.9rem;overflow-x:auto;font-size:.85rem;position:relative}
-  code{font-family:ui-monospace,Consolas,monospace;color:#79c0ff}
-  .copy{position:absolute;top:.4rem;right:.4rem;background:#21262d;border:1px solid var(--bd);color:var(--tx);border-radius:6px;padding:.2rem .6rem;font-size:.75rem;cursor:pointer}
-  .copy:hover{background:#30363d}
-  .muted{color:var(--mut);font-size:.9rem}
-  .tag{display:inline-block;background:#1f6feb22;color:var(--blu);border:1px solid #1f6feb55;border-radius:20px;padding:.1rem .7rem;font-size:.8rem;margin-right:.4rem}
-  .warn{border-left:3px solid #d29922;padding-left:1rem}
-  table{width:100%;border-collapse:collapse}
-  td,th{padding:.45rem .6rem;border-bottom:1px solid var(--bd);text-align:left;font-size:.9rem}
-  a{color:var(--blu)}
+  body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+    background:var(--bg);color:var(--tx);margin:0;line-height:1.6}
+  .wrap{max-width:920px;margin:0 auto;padding:0 1.2rem}
+
+  /* ---------- hero ---------- */
+  .hero{border-bottom:1px solid var(--bd);background:
+    radial-gradient(1100px 380px at 70% -10%,#14324a55,transparent),
+    linear-gradient(180deg,var(--bg2),var(--bg));padding:3.2rem 0 2.4rem}
+  .hero .wrap{display:flex;gap:2rem;align-items:center;flex-wrap:wrap}
+  .badge{display:inline-flex;align-items:center;gap:.45rem;
+    border:1px solid var(--bd2);border-radius:999px;padding:.28rem .9rem;
+    font-size:.78rem;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--blu);background:#12202f99;margin-bottom:1rem}
+  .badge .dot{width:.5rem;height:.5rem;border-radius:50%;
+    background:var(--grn);box-shadow:0 0 8px var(--grn)}
+  h1{font-size:2.1rem;line-height:1.15;margin:.2rem 0 .6rem;letter-spacing:-.01em}
+  h1 .accent{color:var(--blu)}
+  .tag{color:var(--mut);font-size:1.02rem;max-width:34rem}
+  .tag b{color:var(--tx);font-weight:600}
+  .hero-icon{flex:0 0 auto}
+
+  /* ---------- sections ---------- */
+  h2{font-size:1.15rem;letter-spacing:.02em;margin:2.6rem 0 .2rem;
+    display:flex;align-items:center;gap:.6rem}
+  h2 .num{font-family:var(--mono);font-size:.8rem;color:var(--mut);
+    border:1px solid var(--bd);border-radius:6px;padding:.15rem .5rem}
+  .sub{color:var(--mut);font-size:.9rem;margin:.2rem 0 1rem}
+  .card{background:var(--card);border:1px solid var(--bd);
+    border-radius:12px;padding:1.3rem 1.4rem;margin:1rem 0}
+  .card h3{margin:.1rem 0 .5rem;font-size:1rem}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+    gap:.8rem;margin:1rem 0}
+  .vcard{background:var(--card2);border:1px solid var(--bd);
+    border-radius:10px;padding:.9rem 1rem}
+  .vcard .vt{font-weight:600;font-size:.92rem;display:flex;
+    justify-content:space-between;align-items:center}
+  .vcard .vd{color:var(--mut);font-size:.8rem;margin-top:.3rem;
+    font-family:var(--mono)}
+  .pill{font-size:.68rem;border-radius:999px;padding:.1rem .55rem;
+    border:1px solid var(--bd2);color:var(--mut);white-space:nowrap}
+  .pill.live{color:var(--grn);border-color:#3fd68f55}
+  .pill.hot{color:var(--amb);border-color:#f0b42955}
+
+  pre{background:#0a0e13;border:1px solid var(--bd);border-radius:8px;
+    padding:.95rem;overflow-x:auto;font-size:.82rem;position:relative;
+    font-family:var(--mono);color:#c9d6e3}
+  code{font-family:var(--mono);color:#8fd0ff}
+  pre code{color:inherit}
+  .copy{position:absolute;top:.45rem;right:.45rem;background:#1c2634;
+    border:1px solid var(--bd);color:var(--tx);border-radius:6px;
+    padding:.25rem .65rem;font-size:.72rem;cursor:pointer;font-family:inherit}
+  .copy:hover{background:#26344a}
+  .muted{color:var(--mut);font-size:.88rem}
+  .warn{border-left:3px solid var(--amb);background:#f0b4290d}
+  .ok{border-left:3px solid var(--grn);background:#3fd68f0d}
+  table{width:100%;border-collapse:collapse;font-size:.9rem}
+  td,th{padding:.5rem .6rem;border-bottom:1px solid var(--bd);
+    text-align:left;vertical-align:top}
+  th{color:var(--mut);font-weight:600;font-size:.8rem;
+    text-transform:uppercase;letter-spacing:.06em}
+  a{color:var(--blu);text-decoration:none}
+  a:hover{text-decoration:underline}
+  footer{border-top:1px solid var(--bd);margin-top:3rem;
+    padding:1.6rem 0 2.4rem;color:var(--mut);font-size:.85rem}
+  .kbd{font-family:var(--mono);font-size:.85em;background:#1c2634;
+    border:1px solid var(--bd);border-radius:5px;padding:.05rem .35rem}
 </style>
 </head>
 <body>
-<h1>⚡ kpool — Bitcoin puzzle pools</h1>
-<p class="muted">
-  Six pooled solvers, one ledger. <b>Kangaroo pool</b> attacks the
-  pubkey-exposed Bitcoin puzzle transactions (#140–#160) with a
-  distributed Pollard's-kangaroo protocol. <b>Scan pool</b> sweeps
-  low-entropy private-key spaces — sequential ranges, broken PRNGs,
-  weak passphrases — for addresses on the watchlist. <b>Puzzle sweep</b>
-  brute-forces the remaining address-only puzzles key-range by
-  key-range. <b>Nonce pool</b> scans transaction signatures for ECDSA
-  nonce reuse. Persistent coverage memory means nobody double-scans.
-</p>
+
+<!-- ======================= HERO ======================= -->
+<header class="hero">
+  <div class="wrap">
+    <div class="hero-icon" aria-hidden="true">
+      <svg width="120" height="120" viewBox="0 0 120 120" fill="none">
+        <defs>
+          <linearGradient id="mg" x1="0" y1="0" x2="120" y2="120">
+            <stop offset="0" stop-color="#5aa9ff"/>
+            <stop offset="1" stop-color="#3fd68f"/>
+          </linearGradient>
+        </defs>
+        <!-- magnifying glass -->
+        <circle cx="52" cy="52" r="34" stroke="url(#mg)" stroke-width="7"/>
+        <line x1="78" y1="78" x2="104" y2="104" stroke="url(#mg)"
+              stroke-width="9" stroke-linecap="round"/>
+        <!-- keyhole / puzzle piece inside lens -->
+        <circle cx="52" cy="46" r="9" stroke="#e8eef5" stroke-width="3"
+                fill="none" opacity=".85"/>
+        <path d="M47 52 L52 62 L57 52" stroke="#e8eef5" stroke-width="3"
+              fill="none" stroke-linecap="round" stroke-linejoin="round"
+              opacity=".85"/>
+        <!-- evidence dots -->
+        <circle cx="30" cy="92" r="3" fill="#f0b429" opacity=".8"/>
+        <circle cx="42" cy="98" r="2" fill="#ff6b6b" opacity=".7"/>
+        <circle cx="92" cy="30" r="2.5" fill="#5aa9ff" opacity=".7"/>
+      </svg>
+    </div>
+    <div>
+      <div class="badge"><span class="dot"></span>distributed key-recovery
+        operation · live</div>
+      <h1>Ultimate <span class="accent">Bitcoin</span> Cracker</h1>
+      <p class="tag">
+        An open investigation into Bitcoin's <b>weak spots</b> — from
+        <b>Satoshi's original puzzle transactions</b> to broken PRNGs,
+        leaked keys, nonce reuse, and biased signatures. Six attack
+        vectors, one ledger, one reward rule: <b>only the workers active
+        since the last hit split the prize</b>.
+      </p>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+<!-- ======================= ATTACK VECTORS ======================= -->
+<h2><span class="num">00</span> The case board — six attack vectors</h2>
+<p class="sub">Each vector attacks a different class of weakness. They
+never overlap — no two methods scan the same key twice.</p>
+
+<div class="grid">
+  <div class="vcard">
+    <div class="vt">Kangaroo solver <span class="pill live">GPU</span></div>
+    <div class="vd">:17403 · Pollard's kangaroo vs known puzzle pubkeys<br>
+    #140 #145 #150 #155 #160</div>
+  </div>
+  <div class="vcard">
+    <div class="vt">Weak-key scan <span class="pill live">CPU/GPU</span></div>
+    <div class="vd">:17410 · 37 sources: MT19937, LCG, xorshift,
+    V8/PHP/Python RNGs, BIP39, rockyou KDFs</div>
+  </div>
+  <div class="vcard">
+    <div class="vt">Puzzle sweep <span class="pill live">CPU/GPU</span></div>
+    <div class="vd">:17411 · literal range sweep over ~155
+    address-only puzzles</div>
+  </div>
+  <div class="vcard">
+    <div class="vt">Nonce reuse <span class="pill live">network</span></div>
+    <div class="vd">:17412 · ECDSA + Schnorr r-reuse, related nonces,
+    mempool watcher, archival blocks</div>
+  </div>
+  <div class="vcard">
+    <div class="vt">Web keyspace <span class="pill live">HTTP</span></div>
+    <div class="vd">:17413 · scraped leaked/brainwallet listings with
+    live balance re-checks</div>
+  </div>
+  <div class="vcard">
+    <div class="vt">Lattice / HNP <span class="pill hot">pool 6</span></div>
+    <div class="vd">:17412 lane · fplll LLL recovers keys from
+    <i>biased</i> nonces — the strongest nonce vector</div>
+  </div>
+</div>
 
 <div class="card warn">
-  <b>Honest math:</b> these are lottery-scale efforts. Puzzle #140 has
-  ~9×10²⁰ expected kangaroo steps; even a few hundred GPUs is a
-  multi-year campaign. The scan pool finds only keys whose addresses
-  are on the pool watchlist. Join for fun, portfolio, or community —
-  not because the EV is good.
+  <b>Honest math:</b> these are lottery-scale investigations. Puzzle
+  #140 has ~9×10²⁰ expected kangaroo steps; the scan pool only finds
+  keys already on the watchlist; nonce lanes need someone else to have
+  used a broken signer. Join for the hunt, the leaderboard, and the
+  community — the EV is what it is.
 </div>
 
-<h2>0 · Clone the repo (all Python pools)</h2>
+<!-- ======================= CLONE ======================= -->
+<h2><span class="num">01</span> Get the toolkit</h2>
+<p class="sub">One clone covers every Python vector. Only the kangaroo
+solver needs the separate C++ client.</p>
 <div class="card">
-  <p>One clone covers the <b>scan</b>, <b>puzzle sweep</b>,
-  <b>nonce</b>, and <b>web</b> pools — every worker below is a
-  <code>python -m kpool.*</code> command from this repo. Only the
-  kangaroo pool needs the separate C++ <code>collider</code> client.</p>
   <pre>git clone https://github.com/ProfessorJ17/q-SatoshiKiller
 cd q-SatoshiKiller
-pip install -r requirements.txt   # coincurve, numpy, pyopencl, firebase-admin</pre>
-  <p class="muted">Workers need only <code>coincurve</code> in practice
-  (<code>pip install coincurve</code>); the rest is for the GPU path,
-  tests, the Firebase ledger backend, and the pool-6 lattice solver
-  (<code>pip install python-flint</code>). Python 3.10+.</p>
+pip install -r requirements.txt</pre>
+  <p class="muted">In practice workers only need
+  <code>pip install coincurve</code>; the rest covers the GPU path,
+  tests, Firebase ledger, and the pool-6 lattice solver
+  (<code>python-flint</code>). Python 3.10+.</p>
 </div>
 
-<h2>1 · Join the kangaroo pool</h2>
+<!-- ======================= VECTORS DETAIL ======================= -->
+<h2><span class="num">02</span> Join a vector</h2>
+
+<h3>Vector 01 — Kangaroo (Satoshi's puzzle pubkeys)</h3>
 <div class="card">
   <p>Requires the open-source <code>collider</code> worker
   (<a href="https://github.com/hevnsnt/collider">hevnsnt/collider</a>).</p>
@@ -69,18 +199,18 @@ cd collider
 
 ./collider --pool <b>HOST:PORT</b> --worker <b>YOUR_BTC_ADDRESS</b></pre>
   <p class="muted">Your worker id is a Bitcoin address you control —
-  that's where your share of any prize goes.</p>
+  that's where your share of any prize goes. Workers without
+  <code>--puzzle</code> auto-follow the lowest unsolved pubkey target.</p>
 </div>
 
-<h2>2 · Join the scan pool</h2>
+<h3>Vector 02 — Weak-key scan</h3>
 <div class="card">
-  <p>Any machine with Python 3.10+ (after the clone in step 0):</p>
-  <pre># weak-key pattern worker (server assigns uncovered index ranges
-# across ~34 generator families: MT19937, LCG, xorshift, java.util.Random,
-# glibc random, .NET System.Random, drand48, Ruby, PCG, splitmix,
-# V8 Math.random (xorshift128+), PHP mt_rand, Python random.seed,
-# multi-word phrase brainwallets, BIP39 weak seeds (4 derivation
-# paths), rockyou passphrases & more):
+  <p>Any machine with Python 3.10+ (after step 01):</p>
+  <pre># pattern worker — server assigns uncovered index ranges across
+# ~37 generator families (MT19937, LCG, xorshift, java.util.Random,
+# glibc, .NET, drand48, Ruby, PCG, splitmix, V8 Math.random,
+# PHP mt_rand, Python random.seed, phrase brainwallets, BIP39 on
+# m/44' m/49' m/84' m/86', rockyou KDFs):
 python -m kpool.scanworker --pool <b>HOST:PORT</b> \
     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
     --pattern mt32 --workers 6
@@ -93,124 +223,93 @@ python -m kpool.scanworker --pool <b>HOST:PORT</b> \
 # GPU worker (OpenCL; ~9M keys/s on GTX 1050 Ti, literal ranges only):
 python -m kpool.scanworker --pool <b>HOST:PORT</b> \
     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt --gpu</pre>
-  <p class="muted">The pool runs one source at a time ("phase") and
-  auto-advances when it finishes — workers pinned to a finished source
-  follow the phase automatically. Omit <code>--pattern</code>/<code>
-  --source</code> entirely to let the server pick for you. Get
-  <code>watchlist.txt</code> from the repo admin or build it:
-  <code>python tools/build_watchlist.py -o watchlist.txt</code>.
-  For very large watchlists build a Bloom filter instead:
-  <code>python tools/build_bloom.py addrs.txt -o bloom.bin</code>
-  then pass <code>--bloom bloom.bin</code>. NVIDIA/AMD OpenCL drivers
-  required for <code>--gpu</code>.</p>
+  <p class="muted">One source runs at a time ("phase") and auto-advances
+  on completion — omit <code>--pattern</code>/<code>--source</code> to
+  let the server pick. Get <code>watchlist.txt</code> from the repo or
+  build it: <code>python tools/build_watchlist.py -o watchlist.txt</code>.
+  Large lists: <code>python tools/build_bloom.py addrs.txt -o bloom.bin</code>
+  then <code>--bloom bloom.bin</code>.</p>
 </div>
 
-<h2>3 · Puzzle sweep (address-only puzzles)</h2>
+<h3>Vector 03 — Puzzle sweep (address-only)</h3>
 <div class="card">
-  <p>Sequential brute-force over puzzles <b>without</b> a published pubkey
-  (kangaroo is impossible there). 155 sources <code>pz-&lt;n&gt;</code>,
-  each covering the full key range <code>[2^(n-1), 2^n)</code>. Pick a
-  puzzle with <code>--source pz-71</code> etc., or omit it to auto-join
-  the least-covered one:</p>
-  <pre>python -m kpool.scanworker --pool <b>HOST:PORT</b>     --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt     --gpu --source pz-135     # or --source pz-71, pz-120, ...</pre>
-  <p class="muted">Honest math: high puzzles have ~2^n-key ranges — this is
-  a lottery-ticket sweep, not a feasible solve. Pool 1 (kangaroo) is the
-  only pool with a real algorithmic shortcut.</p>
+  <p>Sequential brute-force over puzzles <b>without</b> a published
+  pubkey — kangaroo is impossible there. 155 sources
+  <code>pz-&lt;n&gt;</code> cover <code>[2^(n-1), 2^n)</code>; each
+  starts at a deterministic offset to avoid colliding with public
+  sweepers:</p>
+  <pre>python -m kpool.scanworker --pool <b>HOST:PORT</b> \
+    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt \
+    --gpu --source pz-135     # or pz-71, pz-120, ...</pre>
+  <p class="muted">Honest math: high puzzles have ~2^n-key ranges —
+  a lottery-ticket sweep, not a feasible solve.</p>
 </div>
 
-<h2>4 · Nonce pool (ECDSA signature reuse)</h2>
+<h3>Vector 04 — Nonce reuse (signatures)</h3>
 <div class="card">
-  <p>Workers pull transaction histories for target address lists
-  (rich-list dumps, puzzle addresses) <b>or scan whole blocks</b>
-  (~2&nbsp;blocks/unit recent + an archival sweep of older blocks,
-  every signature in them — including <b>Taproot/Schnorr</b> key-path
-  spends), extract every <code>(pubkey, r, s, sighash)</code>
-  signature, and the server flags
-  <b>duplicate <code>r</code> values</b> — reused signing nonces let it
-  recover the private key algebraically — plus
-  <b>small-offset related nonces</b> (<code>k₂ = k₁ ± c</code>, ECDSA
-  and Schnorr) and a live <b>mempool watcher</b> for zero-conf reuse.
-  No watchlist or GPU needed; it's network/API-bound:</p>
+  <p>Workers pull tx histories for target address lists <b>or scan
+  whole blocks</b> (recent ~30k + archival sweep to genesis, plus a
+  zero-conf mempool watcher), extract every
+  <code>(pubkey, r, s, sighash)</code> — ECDSA <i>and</i> Taproot
+  Schnorr key-path spends — and the server flags
+  <b>duplicate <code>r</code></b> and <b>small-offset related
+  nonces</b>. Algebraic recovery, server-verified:</p>
   <pre>python -m kpool.nonceworker --pool <b>HOST:PORT</b> \
-    --worker <b>YOUR_BTC_ADDRESS</b></pre>
-  <p class="muted">Honest odds: the easy k-reuse bugs (Android
-  SecureRandom 2013, blockchain-bandit 2019–20) were already swept.
-  Modern wallets use RFC6979 deterministic nonces — this is a
-  low-probability sweep, but a hit pays the full key.</p>
+  --worker <b>YOUR_BTC_ADDRESS</b></pre>
+  <p class="muted">Honest odds: the easy k-reuse bugs were swept
+  years ago; modern wallets use RFC6979. Low probability, full payout.</p>
 </div>
 
-<h2>5 · Web pool (keyspace site scraping)</h2>
+<h3>Vector 05 — Web keyspace scraping</h3>
 <div class="card">
   <p>Workers scrape <b>curated</b> private-key directory pages —
-  <b>leaked-key</b> and <b>brainwallet-with-balance</b> listings on
-  sites like allprivatekeys.com — extract every candidate key,
-  and check it against the watchlist — plus a live Esplora balance
-  re-check on "with balance" sources, so only <i>currently</i> unspent
-  keys pay out. Server re-validates every hit:</p>
+  leaked-key and brainwallet-with-balance listings — extract every
+  candidate, check the watchlist, and re-check <b>live balances</b> so
+  only currently-unspent keys pay:</p>
   <pre>python -m kpool.webworker --pool <b>HOST:PORT</b> \
-    --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt</pre>
-  <p class="muted">Honest odds: the famous leaked/brainwallet keys were
-  swept years ago — but the lists keep growing, keys get re-used, and
-  new deposits land on old addresses. Cheap to run, real keys.</p>
+  --worker <b>YOUR_BTC_ADDRESS</b> --watchlist watchlist.txt</pre>
 </div>
 
-<h2>6 · Pool 6 — lattice / biased-nonce solver (HNP)</h2>
-<div class="card">
-  <p>The strongest nonce lane. Exact <code>r</code>-reuse and
-  ±c offsets only catch <i>identical</i> nonces — but faulty signers
-  more often produce <b>biased</b> nonces (truncated keys, short RNG
-  outputs, zeroed top bits). Given ~5–50 signatures from one pubkey,
-  lattice reduction (LLL via <code>python-flint</code>/fplll) recovers
-  the private key algebraically — no exhaustive search.</p>
-  <p>It runs as a lane inside the nonce pool: workers connect to the
-  same port, the server hands out <b>signature clusters</b> (one
-  pubkey's stored sigs), and each completed cluster counts as one
-  unit on the <b>hnp</b> leaderboard. The server re-verifies every
-  claimed key against the pubkey and balance-checks before paying.</p>
-  <pre># join the hnp lane (auto-elects when it's the least-covered source,
-# or pin it explicitly):
+<h3>Vector 06 — Lattice / biased-nonce solver (HNP)</h3>
+<div class="card ok">
+  <p><b>The strongest nonce vector.</b> Exact <code>r</code>-reuse is
+  rare — but faulty signers more often emit <b>biased</b> nonces
+  (truncated keys, short RNG output, zeroed top bits). With ~5–50
+  signatures from one pubkey, lattice reduction recovers the key
+  algebraically. Runs as a lane inside the nonce pool with its own
+  <b>hnp</b> leaderboard; the server re-verifies every claimed key:</p>
+  <pre># join the hnp lane (auto-elects when least-covered, or pin it):
 python -m kpool.nonceworker --pool <b>HOST:PORT</b> \
   --worker <b>YOUR_BTC_ADDRESS</b> --source nonce-hnp
 
 # offline analysis of a ledger.db (no pool needed):
 python -m kpool.hnp --db ledger.db --top 20</pre>
-  <p class="muted">Requires <code>pip install python-flint</code> (pure
-  wheel, no compilation). Honest odds: biased nonces are far more
-  common than exact reuse — this is the highest-probability lane per
-  signature scanned — but still needs a signer bug to exist.</p>
+  <p class="muted">Requires <code>pip install python-flint</code>
+  (prebuilt wheel). Highest probability per signature scanned — still
+  needs a signer bug to exist.</p>
 </div>
 
-<h2>7 · Dashboard &amp; leaderboard</h2>
-<div class="card">
-  <p>Sign in with Google or email to see per-pool contribution %.
-  Private keys are <b>never</b> visible to users — admin-only.</p>
-  <p><a href="./dashboard.html">Open the dashboard</a> — sign in with
-  Google or email. (Firebase config must be filled in by the pool
-  admin first.)</p>
-</div>
-
-<h2>How rewards work</h2>
+<!-- ======================= REWARDS ======================= -->
+<h2><span class="num">03</span> How the take works</h2>
 <div class="card">
   <table>
-    <tr><th>Pool</th><th>Credit unit</th><th>On a hit</th></tr>
+    <tr><th>Vector</th><th>Credit unit</th><th>On a hit</th></tr>
     <tr><td>Kangaroo</td><td>accepted distinguished points</td>
-        <td>workers active since the previous hit split the prize
-            ∝ their DPs in that period</td></tr>
+        <td>workers active since the previous hit split ∝ their
+            period DPs</td></tr>
     <tr><td>Scan / puzzle sweep</td><td>keys scanned</td>
-        <td>same rule, per hit, per pool</td></tr>
-    <tr><td>Nonce</td><td>addresses / txs scanned</td>
-        <td>same rule, per hit, per pool</td></tr>
-    <tr><td>Web</td><td>keys extracted from site pages</td>
-        <td>same rule, per hit, per pool</td></tr>
-    <tr><td>HNP / lattice</td><td>pubkey clusters analyzed</td>
-        <td>same rule, per hit, per pool</td></tr>
+        <td>same rule, per hit, per vector</td></tr>
+    <tr><td>Nonce / web / HNP</td><td>addrs·txs / keys / clusters</td>
+        <td>same rule, per hit, per vector</td></tr>
   </table>
-  <p class="muted">Period counters reset on every hit — if you join
-  late you only earn on hits found after you started working. Found
-  keys and amounts accumulate; the admin sweeps and pays out.</p>
+  <p class="muted">Period counters reset on every hit — join late and
+  you only earn on hits found after you started. Found keys and
+  amounts accumulate on the dashboard; the operator sweeps and pays
+  out.</p>
 </div>
 
-<h2>Run your own server</h2>
+<!-- ======================= SELF-HOST ======================= -->
+<h2><span class="num">04</span> Run your own operation</h2>
 <div class="card">
   <pre>pip install -r requirements.txt
 python -m kpool --puzzle 140 --port 17403 --scan-port 17410 \
@@ -223,15 +322,31 @@ ngrok tcp 17410
 ngrok tcp 17411
 ngrok tcp 17412
 ngrok tcp 17413</pre>
-  <p class="muted">Full runbook: <a href="../KPOOL.md">KPOOL.md</a> in
-  the repo. <b>Note:</b> the free ngrok endpoints above are ephemeral —
-  they change whenever the tunnels restart; check this page or the repo
-  for the current address. For a permanent address use a paid ngrok
-  domain or a named Cloudflare tunnel on your own domain.</p>
+  <p class="muted">Full runbook: <a href="../KPOOL.md">KPOOL.md</a>.
+  Free ngrok endpoints are ephemeral — check this page for the current
+  address; a paid ngrok domain or named Cloudflare tunnel gives you a
+  permanent one.</p>
 </div>
 
-<p class="muted">kpool · ProfessorJ17 · MIT-style: use at your own risk,
-keys are found by math not magic.</p>
+<h2><span class="num">05</span> Case board</h2>
+<div class="card">
+  <p>Sign in with Google or email to see per-vector contribution %.
+  Private keys are <b>never</b> visible to users — admin-only, and
+  every reported hit is independently re-derived and balance-checked
+  server-side. Workers cannot fake a find.</p>
+  <p><a href="./dashboard.html">Open the dashboard →</a></p>
+</div>
+
+<footer>
+  <div class="wrap" style="padding:0">
+    <b>Ultimate Bitcoin Cracker</b> · ProfessorJ17 ·
+    keys are found by math, not magic. ·
+    <a href="https://github.com/ProfessorJ17/q-SatoshiKiller">source</a>
+  </div>
+</footer>
+
+</div>
+
 <script>
 // one-click copy for every <pre> block
 for (const pre of document.querySelectorAll('pre')) {
