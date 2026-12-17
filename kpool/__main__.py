@@ -235,7 +235,7 @@ def main():
                     help="JSON file with nonce pool address sources")
     ap.add_argument("--web-port", type=int, default=0,
                     help="enable web-keyspace pool on this port (0=off)")
-    ap.add_argument("--web-unit", type=int, default=10,
+    ap.add_argument("--web-unit", type=int, default=50,
                     help="pages per web assignment unit")
     ap.add_argument("--web-sources-file", default=None,
                     help="JSON file with web pool site sources")

@@ -126,6 +126,24 @@
 
 <div class="wrap">
 
+<!-- ======================= LIVE ENDPOINTS ======================= -->
+<div class="card ok">
+  <b>Live pool endpoints</b> (free ngrok — <b>ephemeral</b>, this is
+  the current address; if a worker can't connect, check back here):
+  <table>
+    <tr><th>Vector</th><th>Join address</th></tr>
+    <tr><td>Kangaroo :17403</td><td><code>2.tcp.ngrok.io:19988</code></td></tr>
+    <tr><td>Scan :17410</td><td><code>4.tcp.ngrok.io:10108</code></td></tr>
+    <tr><td>Puzzle sweep :17411</td><td><code>8.tcp.ngrok.io:24184</code></td></tr>
+    <tr><td>Nonce + HNP :17412</td><td><code>4.tcp.ngrok.io:29783</code></td></tr>
+    <tr><td>Web :17413</td><td><code>4.tcp.ngrok.io:20263</code></td></tr>
+  </table>
+  <p class="muted">Use the <b>join address</b> wherever a command below
+  says <code>HOST:PORT</code>. Admin API + dashboard:
+  <code>https://f763-74-167-41-222.ngrok-free.app</code> ·
+  <a href="./dashboard.html">case board</a></p>
+</div>
+
 <!-- ======================= ATTACK VECTORS ======================= -->
 <h2><span class="num">00</span> The case board — six attack vectors</h2>
 <p class="sub">Each vector attacks a different class of weakness. They
@@ -322,10 +340,13 @@ ngrok tcp 17410
 ngrok tcp 17411
 ngrok tcp 17412
 ngrok tcp 17413</pre>
-  <p class="muted">Full runbook: <a href="../KPOOL.md">KPOOL.md</a>.
-  Free ngrok endpoints are ephemeral — check this page for the current
-  address; a paid ngrok domain or named Cloudflare tunnel gives you a
-  permanent one.</p>
+  <p class="muted">Free ngrok allows <b>max 3 tunnels per agent
+  session</b> — either run five separate <code>ngrok tcp</code>
+  commands (as above) or split a config file into sessions of ≤3.
+  Full runbook: <a href="../KPOOL.md">KPOOL.md</a>.
+  Free endpoints are ephemeral — check the endpoint table above for
+  the current addresses; a paid ngrok domain or named Cloudflare
+  tunnel gives you a permanent one.</p>
 </div>
 
 <h2><span class="num">05</span> Case board</h2>
