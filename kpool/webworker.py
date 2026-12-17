@@ -177,23 +177,47 @@ class WebClient:
         return False
 
     async def run_unit(self, a):
-        """Fetch pages [start,end), extract keys, check, unit_done."""
+        """Fetch pages [start,end), extract keys, check, unit_done.
+
+        Failed page fetches are NOT reported -- only contiguous runs of
+        successfully fetched pages are sent as unit_done, so timed-out
+        pages stay unmarked and get reassigned instead of being silently
+        skipped. If the site stops responding entirely the unit aborts
+        early (8 consecutive failures) rather than burning the range.
+        """
         tpl = a.get("page_url", "")
         balance = bool(a.get("balance"))
         n_keys = n_checked = 0
         seen = set()
         loop = asyncio.get_event_loop()
+        # page -> count of NEW keys found (None = fetch failed)
+        results = {}
+        consec_fail = 0
         for page in range(int(a["start"]), int(a["end"])):
             url = tpl.replace("{page}", str(page))
-            try:
-                html = await loop.run_in_executor(None, _fetch, url)
-            except Exception as e:
-                print(f"[worker] page {page}: fetch failed {e}")
+            html = None
+            for attempt in range(3):
+                try:
+                    html = await loop.run_in_executor(None, _fetch, url)
+                    break
+                except Exception as e:
+                    if attempt == 2:
+                        print(f"[worker] page {page}: fetch failed {e}")
+                    await asyncio.sleep(1.5 * (attempt + 1))
+            if html is None:
+                results[page] = None
+                consec_fail += 1
+                if consec_fail >= 8:
+                    print(f"[worker] {consec_fail} consecutive fetch "
+                          f"failures -- aborting unit early")
+                    break
                 continue
-            keys = extract_keys(html) - seen
-            seen.update(keys)
-            n_keys += len(keys)
-            for d in keys:
+            consec_fail = 0
+            new = extract_keys(html) - seen
+            seen.update(new)
+            results[page] = len(new)
+            n_keys += len(new)
+            for d in new:
                 n_checked += 1
                 hit = self._watch_hit(d)
                 if not hit and balance:
@@ -202,10 +226,32 @@ class WebClient:
                     await self._report_hit(d)
                 if self.delay:
                     await asyncio.sleep(self.delay)
-        await self._send({"op": "unit_done", "source": a["source"],
-                          "start": a["start"], "end": a["end"],
-                          "keys": n_keys, "checked": n_checked})
-        return n_keys, await self._recv()
+        # contiguous successful segments only
+        segments = []
+        cur = None
+        for page in sorted(results):
+            r = results[page]
+            if r is None:
+                if cur:
+                    segments.append(cur); cur = None
+                continue
+            if cur and cur[1] == page:
+                cur = (cur[0], page + 1, cur[2] + r)
+            else:
+                if cur:
+                    segments.append(cur)
+                cur = (page, page + 1, r)
+        if cur:
+            segments.append(cur)
+        credited = 0
+        for s, e, k in segments:
+            await self._send({"op": "unit_done", "source": a["source"],
+                              "start": s, "end": e, "keys": k,
+                              "checked": k})
+            resp = await self._recv()
+            if resp.get("op") == "credited":
+                credited += resp.get("units") or 0
+        return n_keys, {"units": credited}
 
     async def run(self, max_units=None):
         while max_units is None or self._units < max_units:

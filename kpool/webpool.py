@@ -117,8 +117,12 @@ class WebPoolServer(ScanPoolServer):
         if end <= start or (end - start) > self.unit_pages * 4:
             await w.send({"op": "error", "why": "bad range"})
             return
-        keys = int(msg.get("keys") or (end - start))
-        if keys <= 0 or keys > self.unit_pages * 10000:
+        raw = msg.get("keys")
+        try:
+            keys = int(raw) if raw is not None else (end - start)
+        except (TypeError, ValueError):
+            keys = -1
+        if keys < 0 or keys > self.unit_pages * 10000:
             await w.send({"op": "error", "why": "bad keys"})
             return
         self.ledger.credit(self.pool_name, w.name, keys)

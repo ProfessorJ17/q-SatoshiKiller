@@ -80,10 +80,12 @@ class AdminAPI:
                 self.end_headers()
 
             def do_GET(self):
-                # leaderboard is public stats (worker addresses + counts
-                # are already shown on the public dashboard); everything
-                # else requires auth
-                public = (urlparse(self.path).path == "/admin/leaderboard")
+                # leaderboard + puzzle statuses are public stats (worker
+                # addresses + counts are already shown on the public
+                # dashboard; puzzle statuses are public knowledge);
+                # everything else requires auth
+                public = urlparse(self.path).path in (
+                    "/admin/leaderboard", "/admin/puzzles")
                 if not public and not self._auth_ok():
                     return self._json(401, {"error": "unauthorized"})
                 u = urlparse(self.path)

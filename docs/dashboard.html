@@ -1,27 +1,23 @@
 <!DOCTYPE html>
 <!--
-  kpool dashboard — Firebase email/password + Google login.
+  Ultimate Bitcoin Cracker — case board dashboard.
 
-  Setup:
-    1. Firebase project -> enable Email/Password AND Google auth providers.
-    2. Enable Firestore, deploy ../firebase/firestore.rules.
-    3. Paste web config below; serve statically.
+  No accounts, no Firebase. "Login" = your BTC worker address (the same
+  one you pass to the pool workers). It is stored in this browser only
+  and used to tag your rows "(you)" — credits are keyed by address
+  server-side, so no proof-of-ownership is needed to view.
 
-  Two pools tracked:
-    - kangaroo: puzzles #140-#160 (DP credits)
-    - scan:     sequential/weak-key sources (keys scanned + hits)
+  Admin functions (pool start/stop, key reveal) need the admin token —
+  paste it once on the login screen; it is kept in localStorage and sent
+  as `Authorization: Bearer <token>` to the admin API.
 
-  Reward rule shown per pool: on each hit, only workers active since the
-  previous hit share the cut (server computes shares; dashboard shows the
-  leaderboard that determines them).
-
-  Private keys are NEVER readable here: hits/found_keys/solutions are
-  deny-all in firestore.rules. Admin reveal is on the admin HTTP API only.
+  Leaderboards come from the PUBLIC /admin/leaderboard endpoint — they
+  work with no token at all.
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Ultimate Bitcoin Cracker — dashboard</title>
+<title>Ultimate Bitcoin Cracker — case board</title>
 <style>
   body{font-family:system-ui,sans-serif;max-width:820px;margin:2rem auto;padding:0 1rem;background:#0d1117;color:#e6edf3}
   input,button{padding:.5rem;margin:.2rem 0;width:100%;box-sizing:border-box;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px}
@@ -38,7 +34,6 @@
          border:1px solid #30363d;cursor:pointer;background:#21262d;color:#8b949e}
   .pzbtn.on{background:#238636;border-color:#238636;color:#fff}
   .pzbtn.off{background:#161b22}
-  .pzbtn.solved{opacity:.45;text-decoration:line-through}
   .ctlrow{padding:.1rem 0}
   .ctlbtn{padding:.3rem .9rem;font-size:.85rem;border-radius:6px;
     border:1px solid #30363d;cursor:pointer;font-weight:600}
@@ -46,23 +41,20 @@
   .ctlbtn.off{background:#21262d;color:#8b949e}
   details.ctl{margin-top:.5rem}
   details.ctl summary{cursor:pointer;color:#58a6ff;font-size:.9rem}
-  pre.cmd{background:#0d1117;border:1px solid #30363d;border-radius:6px;
-    padding:.6rem .8rem;overflow-x:auto;font-size:.82rem;color:#a5d6ff}
   .pooltag{display:inline-block;background:#1f6feb33;border:1px solid #1f6feb;
     border-radius:10px;padding:.05rem .55rem;font-size:.75rem;margin-right:.4rem}
 </style>
 </head>
 <body>
 <div id="authView" class="card">
-  <h2>Ultimate Bitcoin Cracker — login</h2>
-  <input id="email" type="email" placeholder="email">
-  <input id="pass" type="password" placeholder="password">
-  <button onclick="doAuth(false)">Sign in</button>
-  <button onclick="doAuth(true)">Sign up</button>
-  <button class="gh" onclick="doGoogle()">Continue with Google</button>
-  <p class="muted">Sign in with Google or email to view per-pool
-  contribution %. View-only access — wallet custody remains strictly
-  admin-managed.</p>
+  <h2>Ultimate Bitcoin Cracker — case board</h2>
+  <input id="addr" type="text" placeholder="your BTC worker address (1... / 3... / bc1...)">
+  <input id="token" type="password" placeholder="admin token (optional — admins only)">
+  <button onclick="enter()">Enter</button>
+  <p class="muted">No account needed — your worker address is your
+  identity. Workers credit whatever address you pass via
+  <code>--worker</code>; enter the same one here to tag your rows.
+  Admin token is only for pool controls / key reveal.</p>
   <p class="muted" id="authErr"></p>
 </div>
 
@@ -71,18 +63,22 @@
   <p class="muted" id="who"></p>
   <div class="card">
     <h3>Your profile</h3>
-    <input id="pname" placeholder="display name (must be unique)">
-    <input id="payout" placeholder="payout BTC address (must be unique)">
+    <input id="pname" placeholder="display name">
+    <input id="payout" placeholder="payout BTC address">
     <button onclick="saveProfile()">Save profile</button>
+    <p class="muted">Stored in this browser only — there is no global
+    name/address registry.</p>
     <p class="muted" id="profMsg"></p>
   </div>
   <div class="card">
     <h3>Your mining addresses</h3>
-    <input id="addr" placeholder="1YourBitcoinAddress...">
+    <input id="newaddr" placeholder="1YourBitcoinAddress...">
     <button onclick="addAddress()">Add address</button>
     <ul id="addrList"></ul>
-    <p class="muted">Kangaroo pool: use this address as collider's --worker.
-    Scan pool: same address as the worker id in scanworker.</p>
+    <p class="muted">Use these as the worker id in every pool command —
+    kangaroo <code>--worker</code>, scan/puzzle
+    <code>--worker</code>, nonce <code>--worker</code>, web
+    <code>--worker</code>.</p>
   </div>
   <div id="poolBoards"></div>
   <p class="muted">*share = proportion of work done <b>since the last
@@ -94,67 +90,65 @@
     <div id="adminFound"></div>
     <div id="adminHits"></div>
   </div>
-  <button onclick="firebase.auth().signOut()">Sign out</button>
+  <p><a href="#" onclick="logout();return false" class="muted">switch
+  address / sign out</a></p>
 </div>
 
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
-// ---- paste your Firebase web config here ----
-const firebaseConfig = {
-  apiKey: "AIzaSyDYXyAmDC_HF4scI21VeLlS4aM2k2RJ1Wc",
-  authDomain: "mainframe-e3b13.firebaseapp.com",
-  projectId: "mainframe-e3b13",
-  storageBucket: "mainframe-e3b13.firebasestorage.app",
-  messagingSenderId: "85561924382",
-  appId: "1:85561924382:web:5d5eddda04a466ec56870f"
-};
-try {
-firebase.initializeApp(firebaseConfig);
-} catch (e) {
-  document.getElementById('authView').style.display = 'block';
-  document.getElementById('authErr').textContent =
-    'Firebase config missing — paste your project config into ' +
-    'docs/dashboard.html (see KPOOL.md). (' + e.message + ')';
-  throw e;
-}
-const auth = firebase.auth();
-const db = firebase.firestore();
-
-// ---- admin panel -------------------------------------------------------
-// Cosmetic gate only -- the admin API verifies the Firebase ID token
-// server-side against KPOOL_ADMIN_EMAILS. Keep this list in sync.
-const ADMIN_EMAILS = ['moddarkrevolt@gmail.com'];
 const ADMIN_API = 'https://f763-74-167-41-222.ngrok-free.app';
+const LS = {
+  addr:   'kpool_addr',
+  token:  'kpool_admin_token',
+  profile:'kpool_profile',
+};
+const get = k => localStorage.getItem(k) || '';
+const set = (k,v) => v ? localStorage.setItem(k,v)
+                        : localStorage.removeItem(k);
 
-async function adminFetch(path, opts = {}) {
-  const t = await auth.currentUser.getIdToken();
+// ---- auth (BTC address + optional admin token) -------------------------
+function enter(){
+  const addr = document.getElementById('addr').value.trim();
+  const tok  = document.getElementById('token').value.trim();
+  if (!addr) { document.getElementById('authErr').textContent =
+    'enter your BTC worker address'; return; }
+  set(LS.addr, addr);
+  set(LS.token, tok);
+  boot();
+}
+function logout(){
+  localStorage.removeItem(LS.addr);
+  localStorage.removeItem(LS.profile);
+  location.reload();
+}
+
+// ---- admin api ----------------------------------------------------------
+// Public endpoints (leaderboard) work with no token; admin endpoints need
+// the stored bearer token. Returns null on 401 so callers can degrade.
+async function adminFetch(path, opts = {}){
+  const tok = get(LS.token);
   const r = await fetch(ADMIN_API + path, {
     ...opts,
-    headers: { 'Authorization': 'Bearer ' + t,
+    headers: { ...(tok ? { 'Authorization': 'Bearer ' + tok } : {}),
                'ngrok-skip-browser-warning': '1',
                'Content-Type': 'application/json' }
   });
+  if (r.status === 401) return { __unauth: true };
   return r.json();
 }
 
-function fmtTs(ts) {
-  return ts ? new Date(ts * 1000).toLocaleString() : '';
-}
+function fmtTs(ts){ return ts ? new Date(ts*1000).toLocaleString() : ''; }
 
-// ---- pool controls (start/stop scans & kangaroo puzzles) -----------------
-// Rendered inline inside each pool's own card (see ctlHtml in loadBoards),
-// not in the admin card. Admin-only: IS_ADMIN gates rendering.
+// ---- pool controls -------------------------------------------------------
 let IS_ADMIN = false;
-let CTL = null;        // last /admin/controls response {controls, phase}
-const PZSTATUS = {};   // puzzle number -> 'SOLVED' | 'UNSOLVED' | '?'
+let CTL = null;
+const PZSTATUS = {};
 
 async function refreshCtl(){
   try {
     const d = await adminFetch('/admin/puzzles');
     for (const p of (d.puzzles || [])) PZSTATUS[p.n] = p.status;
-    CTL = await adminFetch('/admin/controls');
+    const c = await adminFetch('/admin/controls');
+    if (c && !c.__unauth) CTL = c;
   } catch (e) { CTL = null; }
 }
 
@@ -162,9 +156,6 @@ function ctlEnabled(pool, name){
   return !!(((CTL || {}).controls || {})[pool] || {})[name];
 }
 
-// HTML injected into each pool card header. `pool` is the POOLS key.
-// master start/stop button: shows "stop" while anything is enabled,
-// "start" when the whole pool is off. Toggles every <pool>:* flag.
 function poolBtn(pool, allOn, on, total){
   return `<button class="ctlbtn ${allOn ? 'on' : 'off'}" ` +
     `onclick="setAllCtl('${pool}',${!allOn})">` +
@@ -179,10 +170,6 @@ function ctlHtml(pool){
   const m = ' <span class="muted" style="font-size:.85em">' +
             '(admin: changes apply live)</span>';
 
-  // kangaroo: ONE card for all puzzles. Master start/stop toggles
-  // every kangaroo:* flag; the dropdown enables/disables per puzzle.
-  // ('kangaroo' leaderboard bucket = legacy workers on the default
-  // puzzle — same kangaroo:140 flag.)
   if (pool === 'kangaroo') {
     const items = Object.entries(c.kangaroo || {});
     const on = items.filter(([, e]) => e).length;
@@ -237,12 +224,10 @@ function ctlHtml(pool){
     const on = items.filter(([, e]) => e).length;
     const allOn = on === items.length;
     const phase = ((CTL.phase || {}).puzzle) || '';
-    // only UNSOLVED puzzles are offered -- solved ones can't pay out
     const sorted = Object.keys(Object.fromEntries(items))
       .filter(n => (PZSTATUS[n.slice(3)] || '?') !== 'SOLVED')
       .sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)));
     const onU = sorted.filter(n => ctlEnabled('puzzle', n)).length;
-    // active-puzzle dropdown: '' = no phase (all enabled served)
     const optList = [`<option value="" ${phase ? '' : 'selected'}>` +
                  `— no phase (all on) —</option>`].concat(
       sorted.map(n => {
@@ -250,7 +235,6 @@ function ctlHtml(pool){
         return `<option value="${n}" ${n === phase ? 'selected' : ''}>` +
                `#${num}</option>`;
       }));
-    // keep the current phase selectable even if it went solved mid-run
     if (phase && !sorted.includes(phase)) {
       optList.push(`<option value="${phase}" selected>` +
                    `#${phase.slice(3)} (current)</option>`);
@@ -290,7 +274,6 @@ async function setOneCtl(pool, name, enabled){
   });
   await refreshCtl(); loadBoards();
 }
-
 async function toggleCtl(pool, name, enabled){
   await adminFetch('/admin/controls', {
     method: 'POST',
@@ -298,7 +281,6 @@ async function toggleCtl(pool, name, enabled){
   });
   await refreshCtl(); loadBoards();
 }
-
 async function setPhase(pool, name){
   await adminFetch('/admin/controls', {
     method: 'POST',
@@ -306,7 +288,6 @@ async function setPhase(pool, name){
   });
   await refreshCtl(); loadBoards();
 }
-
 async function setAllCtl(pool, enabled){
   if (!confirm(`${enabled ? 'Enable' : 'Disable'} ALL of ${pool}?`)) return;
   await adminFetch('/admin/controls', {
@@ -315,7 +296,6 @@ async function setAllCtl(pool, enabled){
   });
   await refreshCtl(); loadBoards();
 }
-
 function filterCtl(inp, pool){
   const q = inp.value.trim().toLowerCase().replace(/^pz-/, '');
   document.querySelectorAll(`#ctl-${pool} [data-name]`).forEach(el => {
@@ -330,6 +310,7 @@ async function loadAdmin(){
   card.style.display = 'block';
   try {
     const fk = await adminFetch('/admin/found_keys');
+    if (fk.__unauth) { card.style.display = 'none'; IS_ADMIN = false; return; }
     const rows = (fk.found_keys || []).map(k => `
       <tr><td>${k.id}</td><td>${k.pool}</td>
           <td>${k.address || ''}</td>
@@ -379,172 +360,55 @@ async function revealKey(id, btn){
   }
 }
 
-function doAuth(signup){
-  const email = document.getElementById('email').value.trim();
-  const pass = document.getElementById('pass').value;
-  document.getElementById('authErr').textContent = '';
-  (signup ? auth.createUserWithEmailAndPassword(email, pass)
-          : auth.signInWithEmailAndPassword(email, pass))
-    .catch(e => document.getElementById('authErr').textContent = e.message);
+// ---- profile / addresses (localStorage only) ----------------------------
+function profile(){
+  try { return JSON.parse(localStorage.getItem(LS.profile) || '{}'); }
+  catch (e) { return {}; }
 }
-function doGoogle(){
-  document.getElementById('authErr').textContent = '';
-  auth.signInWithPopup(new firebase.auth.GoogleAuthProvider())
-    .catch(e => document.getElementById('authErr').textContent = e.message);
+function saveProfile(){
+  const p = profile();
+  p.name = document.getElementById('pname').value.trim();
+  p.payout = document.getElementById('payout').value.trim();
+  localStorage.setItem(LS.profile, JSON.stringify(p));
+  document.getElementById('profMsg').textContent = 'saved (this browser)';
 }
-
-auth.onAuthStateChanged(async user => {
-  document.getElementById('authView').style.display = user ? 'none' : 'block';
-  document.getElementById('appView').style.display = user ? 'block' : 'none';
-  if (!user) return;
-  document.getElementById('who').textContent = user.email || user.uid;
-  document.getElementById('adminCard').style.display = 'none';
-  await loadAddresses(user);
-  await loadProfile(user);
-  IS_ADMIN = ADMIN_EMAILS.includes((user.email || '').toLowerCase());
-  if (IS_ADMIN) await refreshCtl();
-  loadBoards();
-  if (IS_ADMIN) {
-    loadAdmin();
-  }
-});
-
-async function loadAddresses(user){
-  const snap = await db.collection('users').doc(user.uid).get();
-  const d = snap.exists ? snap.data() : {};
-  const addrs = d.addresses || [];
+function loadProfile(){
+  const p = profile();
+  document.getElementById('pname').value = p.name || '';
+  document.getElementById('payout').value = p.payout || '';
+}
+function myAddresses(){
+  const s = new Set();
+  const a = get(LS.addr); if (a) s.add(a);
+  for (const x of (profile().addresses || [])) s.add(x);
+  return s;
+}
+function loadAddresses(){
+  const addrs = profile().addresses || [];
   document.getElementById('addrList').innerHTML =
-    addrs.map(a => `<li>${a} <a href="#" onclick="removeAddress('${a}');return false" class="muted">[remove]</a></li>`).join('');
+    addrs.map(a => `<li>${a} <a href="#" class="muted" ` +
+      `onclick="removeAddress('${a}');return false">[remove]</a></li>`)
+      .join('') || '<li class="muted">none added</li>';
 }
-
-// ---- profile (name / payout address, globally unique) -------------------
-// Uniqueness is enforced by `claims` docs: id = "kind:value", created
-// once via .create() (fails if taken), owned via {uid}, deletable only
-// by the owner. The user doc stores the list of claim ids it holds.
-function claimId(kind, val){ return kind + ':' + val.trim().toLowerCase(); }
-
-async function loadProfile(user){
-  const snap = await db.collection('users').doc(user.uid).get();
-  const d = snap.exists ? snap.data() : {};
-  document.getElementById('pname').value = d.name || '';
-  document.getElementById('payout').value = d.payout_address || '';
-}
-
-async function saveProfile(){
-  const user = auth.currentUser;
-  const msg = document.getElementById('profMsg');
-  msg.textContent = '';
-  const name = document.getElementById('pname').value.trim();
-  const payout = document.getElementById('payout').value.trim();
-  if (name.length > 32) { msg.textContent = 'name too long (max 32)'; return; }
-  const ref = db.collection('users').doc(user.uid);
-  const snap = await ref.get();
-  const cur = snap.exists ? snap.data() : {};
-  const email = (user.email || '').toLowerCase();
-  const desired = new Set();
-  if (name)   desired.add(claimId('name', name));
-  if (email)  desired.add(claimId('email', email));
-  if (payout) desired.add(claimId('addr', payout));
-  // every mining address is also globally unique
-  for (const a of (cur.addresses || [])) desired.add(claimId('addr', a));
-  const oldClaims = new Set(cur.claims || []);
-  const claimsCol = db.collection('claims');
-  const created = [];
-  const taken = [];
-  for (const cid of desired) {
-    if (oldClaims.has(cid)) continue;   // already mine
-    try {
-      await claimsCol.doc(cid).create({ uid: user.uid });
-      created.push(cid);
-    } catch (e) {
-      // conflict: adopt it if the claim is already owned by THIS uid
-      // (stale/missing claims list on the user doc), else it's taken
-      const c = await claimsCol.doc(cid).get().catch(() => null);
-      if (c && c.exists && c.data().uid === user.uid) {
-        created.push(cid);
-      } else {
-        taken.push(cid.split(':')[0]);
-      }
-    }
-  }
-  if (taken.length) {
-    for (const cid of created)
-      await claimsCol.doc(cid).delete().catch(() => {});
-    msg.textContent = 'already taken: ' + [...new Set(taken)].join(', ');
-    return;
-  }
-  for (const cid of oldClaims) {
-    if (!desired.has(cid)) {
-      try { await claimsCol.doc(cid).delete(); } catch (e) {}
-    }
-  }
-  await ref.set({
-    email: email || cur.email || user.uid,
-    name: name,
-    payout_address: payout,
-    addresses: cur.addresses || [],
-    claims: [...desired],
-    created_at: cur.created_at ||
-      firebase.firestore.FieldValue.serverTimestamp(),
-    updated_at: firebase.firestore.FieldValue.serverTimestamp()
-  }, { merge: true });
-  msg.textContent = 'saved';
-}
-
-async function addAddress(){
-  const user = auth.currentUser;
-  const addr = document.getElementById('addr').value.trim();
+function addAddress(){
+  const addr = document.getElementById('newaddr').value.trim();
   if (!addr) return;
-  const ref = db.collection('users').doc(user.uid);
-  const snap = await ref.get();
-  const cur = snap.exists ? snap.data() : {};
-  const curAddrs = cur.addresses || [];
-  if (curAddrs.includes(addr)) {
-    document.getElementById('addr').value = '';
-    return;
-  }
-  // globally unique: claim addr:<address> first-come-first-served
-  const cid = claimId('addr', addr);
-  const oldClaims = new Set(cur.claims || []);
-  if (!oldClaims.has(cid)) {
-    try {
-      await db.collection('claims').doc(cid).create({ uid: user.uid });
-    } catch (e) {
-      alert('that BTC address is already registered to another user');
-      return;
-    }
-    oldClaims.add(cid);
-  }
-  await ref.set({
-    email: (user.email || '').toLowerCase() || cur.email || user.uid,
-    addresses: [...curAddrs, addr],
-    claims: [...oldClaims],
-    updated_at: firebase.firestore.FieldValue.serverTimestamp()
-  }, { merge: true });
-  document.getElementById('addr').value = '';
-  loadAddresses(user);
+  const p = profile();
+  p.addresses = p.addresses || [];
+  if (!p.addresses.includes(addr)) p.addresses.push(addr);
+  localStorage.setItem(LS.profile, JSON.stringify(p));
+  document.getElementById('newaddr').value = '';
+  loadAddresses();
+}
+function removeAddress(addr){
+  if (!confirm('Remove ' + addr + '?')) return;
+  const p = profile();
+  p.addresses = (p.addresses || []).filter(a => a !== addr);
+  localStorage.setItem(LS.profile, JSON.stringify(p));
+  loadAddresses();
 }
 
-async function removeAddress(addr){
-  const user = auth.currentUser;
-  if (!confirm('Remove ' + addr + ' from your mining addresses?')) return;
-  const ref = db.collection('users').doc(user.uid);
-  const snap = await ref.get();
-  const cur = snap.exists ? snap.data() : {};
-  const addrs = (cur.addresses || []).filter(a => a !== addr);
-  const claims = new Set(cur.claims || []);
-  const cid = claimId('addr', addr);
-  // release the claim unless the same address is still the payout addr
-  if ((cur.payout_address || '') !== addr) {
-    try { await db.collection('claims').doc(cid).delete(); } catch (e) {}
-    claims.delete(cid);
-  }
-  await ref.set({ addresses: addrs, claims: [...claims],
-    updated_at: firebase.firestore.FieldValue.serverTimestamp() },
-    { merge: true });
-  loadAddresses(user);
-}
-
+// ---- boards ---------------------------------------------------------------
 const POOLS = [
   ['kangaroo',     'Kangaroo pool — puzzles #140–#160'],
   ['scan',         'Scan pool — weak-key sources'],
@@ -553,21 +417,32 @@ const POOLS = [
   ['web',          'Web pool — keyspace site scraping'],
   ['hnp',          'Pool 6 — lattice/HNP nonce solver'],
 ];
-// leaderboard sub-pools merged into the single kangaroo card
 const KANG_SUBS = ['kangaroo-140', 'kangaroo-145', 'kangaroo-150',
                    'kangaroo-155', 'kangaroo-160', 'kangaroo'];
 
+// unsolved puzzle numbers -> pz-<n> board names (public /admin/puzzles)
+function pzNames(){
+  return Object.keys(PZSTATUS)
+    .filter(n => PZSTATUS[n] !== 'SOLVED')
+    .map(n => 'pz-' + n)
+    .sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)));
+}
+
+async function leaderboard(pool){
+  const d = await adminFetch('/admin/leaderboard?pool=' + pool);
+  if (!d || d.__unauth || !Array.isArray(d.workers)) return [];
+  return d.workers.map(w => ({addr: w.worker, units: w.units,
+                              period_units: w.period_units,
+                              hits: w.hits}));
+}
+
 async function loadBoards(){
-  const myAddrs = new Set(
-    (await db.collection('users').doc(auth.currentUser.uid).get())
-      .data()?.addresses || []);
+  const myAddrs = myAddresses();
   const host = document.getElementById('poolBoards');
   let html = '';
   for (const [pool, label] of POOLS) {
     if (pool === 'puzzle') {
-      // per-puzzle leaderboards: each pz-<n> is its own credit pool
-      const pzs = Object.keys(((CTL || {}).controls || {}).puzzle || {})
-        .sort((a, b) => parseInt(a.slice(3)) - parseInt(b.slice(3)));
+      const pzs = pzNames();
       html += `<div class="card"><h3>${label}</h3>` + ctlHtml(pool) +
         `<div class="muted" style="margin:.5rem 0 .3rem">` +
         `per-puzzle board: <select id="pzsel" ` +
@@ -580,36 +455,19 @@ async function loadBoards(){
     const byAddr = {};
     for (const sp of subPools) {
       let rs = [];
-      try {
-        const d = await adminFetch('/admin/leaderboard?pool=' + sp);
-        if (Array.isArray(d.workers))
-          rs = d.workers.map(w => ({addr: w.worker, units: w.units,
-                                    period_units: w.period_units,
-                                    hits: w.hits}));
-      } catch (e) {}
-      if (!rs.length) {
-        try {
-          const snap = await db.collection('workers')
-            .where('pool', '==', sp).get();
-          snap.forEach(d => { const w = d.data();
-            rs.push({addr: w.worker || d.id, ...w}); });
-        } catch (e) {}
-      }
+      try { rs = await leaderboard(sp); } catch (e) {}
       for (const r of rs) {
         const k = r.addr || '?';
         if (!byAddr[k]) byAddr[k] = {addr: k, units: 0, punits: 0,
                                     hits: 0, subs: {}};
         byAddr[k].units += r.units || 0;
-        // period_units = work since last hit (server zeroes it pool-wide
-        // on each hit). Fallback: firestore path lacks it -> use units.
         byAddr[k].punits += (r.period_units != null
                              ? r.period_units : (r.units || 0));
         byAddr[k].hits += (r.hits || 0);
         byAddr[k].subs[sp] = (byAddr[k].subs[sp] || 0) + (r.units || 0);
       }
     }
-    const rs = Object.values(byAddr)
-      .sort((a, b) => b.units - a.units);
+    const rs = Object.values(byAddr).sort((a, b) => b.units - a.units);
     const tot = rs.reduce((s,r)=>s+(r.units||0),0) || 1;
     const ptot = rs.reduce((s,r)=>s+(r.punits||0),0);
     const col = pool === 'kangaroo' ? 'DPs'
@@ -642,23 +500,13 @@ async function loadBoards(){
   initPzBoard();
 }
 
-// per-puzzle leaderboard: fetch /admin/leaderboard?pool=pz-<n>
 async function loadPzBoard(name){
   const el = document.getElementById('pzboard');
   if (!el) return;
-  let rs = [];
-  try {
-    const d = await adminFetch('/admin/leaderboard?pool=' + name);
-    if (Array.isArray(d.workers))
-      rs = d.workers.map(w => ({addr: w.worker, units: w.units,
-                                period_units: w.period_units,
-                                hits: w.hits}));
-  } catch (e) {}
+  const rs = (await leaderboard(name)).sort((a,b)=>(b.units||0)-(a.units||0));
   const my = window.__myAddrs || new Set();
-  const tot = rs.reduce((s,r)=>s+(r.units||0),0) || 1;
   const ptot = rs.reduce((s,r)=>s+(r.period_units != null
                              ? r.period_units : (r.units||0)),0);
-  rs.sort((a,b)=>(b.units||0)-(a.units||0));
   el.innerHTML = `<table><thead><tr><th>#</th><th>worker</th>` +
     `<th>keys scanned</th><th>hits</th><th>share*</th></tr></thead>` +
     `<tbody>${rs.map((r,i)=>`<tr><td>${i+1}</td>` +
@@ -679,13 +527,39 @@ function initPzBoard(){
   loadPzBoard(sel.value);
 }
 
-// live refresh: leaderboards every 15s; admin controls/tables too
-setInterval(async () => {
-  if (!auth.currentUser) return;
-  try { loadBoards(); } catch (e) {}
-  if (IS_ADMIN) {
-    try { await refreshCtl(); loadAdmin(); } catch (e) {}
+// ---- boot -----------------------------------------------------------------
+async function boot(){
+  const addr = get(LS.addr);
+  if (!addr) { location.reload(); return; }
+  document.getElementById('authView').style.display = 'none';
+  document.getElementById('appView').style.display = 'block';
+  document.getElementById('who').textContent = addr;
+  loadProfile();
+  loadAddresses();
+  await refreshCtl();
+  // admin iff the token actually works against a protected endpoint
+  const probe = await adminFetch('/admin/found_keys');
+  IS_ADMIN = !!(probe && !probe.__unauth);
+  document.getElementById('who').textContent = addr +
+    (get(LS.token) && !IS_ADMIN ? ' · admin token rejected' : '');
+  if (IS_ADMIN) loadAdmin(); else {
+    document.getElementById('adminCard').style.display = 'none';
   }
+  loadBoards();
+}
+
+if (get(LS.addr)) {
+  document.getElementById('addr').value = get(LS.addr);
+  document.getElementById('token').value = get(LS.token);
+  boot();
+} else {
+  document.getElementById('authView').style.display = 'block';
+}
+
+setInterval(async () => {
+  if (!get(LS.addr)) return;
+  try { await refreshCtl(); loadBoards(); } catch (e) {}
+  if (IS_ADMIN) { try { await loadAdmin(); } catch (e) {} }
 }, 15000);
 </script>
 </body>
